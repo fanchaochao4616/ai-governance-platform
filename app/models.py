@@ -65,13 +65,17 @@ class Job(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(256), nullable=False)
-    # 任务类型：annotation | prompt_debug | data_clean | data_search | data_generate | llm_mine
+    # 任务类型：annotation | prompt_debug | data_clean | data_search |
+    # data_generate | data_rewrite | data_adversarial | llm_mine
     # 统一进 Job 列表，便于跨模块恢复
     job_type: Mapped[str] = mapped_column(
         String(64), default="annotation", index=True
     )
     status: Mapped[str] = mapped_column(String(64), default="CREATED", index=True)
     label_schema: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    # 数据模态：目前仅 text；标注时要处理的标签列表（other 表示其他）
+    modality: Mapped[str] = mapped_column(String(32), default="text", index=True)
+    labels: Mapped[list | None] = mapped_column(JSON, nullable=True)
     policy_rules: Mapped[str] = mapped_column(Text, default="")
     target_accuracy: Mapped[float] = mapped_column(Float, default=1.0)
     max_gold_iterations: Mapped[int] = mapped_column(Integer, default=5)
@@ -267,6 +271,28 @@ class PromptTemplateVersion(Base):
     template: Mapped[PromptTemplate] = relationship(back_populates="versions")
 
 
+class LabelPrompt(Base):
+    '''标签提示词：按 模态+标签 分组，版本只增不改；label=other 表示其他（新标签）。
+
+    不同标签的提示词之间没有上下文关联，标注时每个标签独立调用自己的激活版本。
+    '''
+
+    __tablename__ = "label_prompts"
+    __table_args__ = (
+        UniqueConstraint("modality", "label", "version", name="uq_label_prompt_ver"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    modality: Mapped[str] = mapped_column(String(32), default="text", index=True)
+    label: Mapped[str] = mapped_column(String(128), index=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    prompt_text: Mapped[str] = mapped_column(Text, nullable=False)
+    change_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    parent_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+
+
 class EventLog(Base):
     __tablename__ = "event_logs"
 
@@ -321,6 +347,26 @@ class ManagedDataset(Base):
     vector_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
     vector_dim: Mapped[int | None] = mapped_column(Integer, nullable=True)
     vector_count: Mapped[int] = mapped_column(Integer, default=0)
+    # 数据区：train 训练集 | test 测试集 | temp 临时区（带过期，用完即清）
+    zone: Mapped[str] = mapped_column(String(16), default="train", index=True)
+    # 用途：bert_cls | llm_sft | eval | scratch
+    purpose: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # 来源：upload | clean_export | annotation_export | generate
+    source: Mapped[str] = mapped_column(String(32), default="upload")
+    # 血缘：由哪个数据集派生（清洗导出、划分等）
+    parent_dataset_id: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, index=True
+    )
+    # 监督标签列（可选，风控 0/1 等）
+    label_column: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # 整体内容哈希，用于上传去重
+    content_hash: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, index=True
+    )
+    # 临时区过期时间（UTC），非 temp 为空
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime, nullable=True, index=True
+    )
     # ready | empty | error | indexing
     status: Mapped[str] = mapped_column(String(32), default="empty", index=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)

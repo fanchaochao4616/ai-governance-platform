@@ -14,12 +14,16 @@ from fastapi import Depends
 from app.api import (
     routes_auth,
     routes_data_clean,
+    routes_data_generate,
     routes_datasets,
     routes_export,
     routes_jobs,
+    routes_label_prompts,
     routes_prompts,
     routes_rounds,
+    routes_tables,
     routes_templates,
+    routes_uploads,
 )
 from app.api.deps import get_current_user
 from app.db import init_db
@@ -33,6 +37,27 @@ STATIC_DIR = WEB_DIR / "static"
 async def lifespan(_app: FastAPI):
     ensure_data_dirs()
     init_db()
+    from app.services.tier_store import init_tier_tables
+
+    init_tier_tables()
+    try:
+        from app.services.tier_staging import cleanup_expired as _cleanup_staging
+
+        _cleanup_staging()
+    except Exception:  # noqa: BLE001
+        pass
+    # 启动时清理已过期的临时区数据
+    try:
+        from app.db import SessionLocal
+        from app.services.dataset_manage_service import cleanup_expired_temp
+
+        _db = SessionLocal()
+        try:
+            cleanup_expired_temp(_db)
+        finally:
+            _db.close()
+    except Exception:  # noqa: BLE001
+        pass
     yield
 
 
@@ -54,10 +79,14 @@ _auth = [Depends(get_current_user)]
 app.include_router(routes_jobs.router, dependencies=_auth)
 app.include_router(routes_rounds.router, dependencies=_auth)
 app.include_router(routes_prompts.router, dependencies=_auth)
+app.include_router(routes_label_prompts.router, dependencies=_auth)
 app.include_router(routes_templates.router, dependencies=_auth)
 app.include_router(routes_export.router, dependencies=_auth)
 app.include_router(routes_data_clean.router, dependencies=_auth)
+app.include_router(routes_data_generate.router, dependencies=_auth)
 app.include_router(routes_datasets.router, dependencies=_auth)
+app.include_router(routes_tables.router, dependencies=_auth)
+app.include_router(routes_uploads.router, dependencies=_auth)
 
 
 @app.get("/api/health")

@@ -26,6 +26,8 @@ JOB_TYPE_LABELS = {
     "data_clean": "数据清洗",
     "data_search": "数据库检索",
     "data_generate": "数据生成",
+    "data_rewrite": "数据改写",
+    "data_adversarial": "对抗生成",
     "llm_mine": "大模型挖掘",
 }
 
@@ -73,9 +75,16 @@ def create_job(db: Session, body: JobCreate) -> Job:
                 policy = tmpl.prompt_text
             tmpl.usage_count = int(tmpl.usage_count or 0) + 1
 
+    modality = (getattr(body, "modality", None) or "text").strip().lower()
+    if modality != "text":
+        raise ValueError("数据标注目前仅支持文本模态，其他模态暂未实现")
+    job_labels = [str(x).strip() for x in (getattr(body, "labels", None) or []) if str(x).strip()]
+
     job = Job(
         name=body.name,
         job_type=job_type,
+        modality=modality,
+        labels=job_labels or None,
         status=JobStatus.CREATED.value,
         label_schema=label_schema,
         policy_rules=policy,
@@ -354,6 +363,8 @@ def job_to_out(db: Session, job: Job) -> JobOut:
         id=job.id,
         name=job.name,
         job_type=jt,
+        modality=getattr(job, "modality", None) or "text",
+        labels=list(job.labels) if getattr(job, "labels", None) else None,
         status=job.status,
         label_schema=schema,
         policy_rules=job.policy_rules or "",

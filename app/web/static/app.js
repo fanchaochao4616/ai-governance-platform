@@ -118,6 +118,15 @@ document.getElementById("form-login")?.addEventListener("submit", async (e) => {
   }
 });
 
+document.getElementById("btn-toggle-pwd")?.addEventListener("click", () => {
+  const inp = document.getElementById("login-password");
+  const btn = document.getElementById("btn-toggle-pwd");
+  if (!inp || !btn) return;
+  const show = inp.type === "password";
+  inp.type = show ? "text" : "password";
+  btn.textContent = show ? "隐藏" : "显示";
+});
+
 document.getElementById("user-chip")?.addEventListener("click", (e) => {
   e.stopPropagation();
   const dd = document.getElementById("user-dropdown");
@@ -190,7 +199,9 @@ document.getElementById("form-change-pwd")?.addEventListener("submit", async (e)
 /** 顶栏标题：与侧栏二级入口文案一致 */
 const VIEW_TITLES = {
   jobs: "Job 列表",
-  datasets: "数据集库",
+  datasets: "数据集管理",
+  upload: "数据上传",
+  tables: "数据表库",
   "dataset-search": "数据检索",
   create: "数据标注",
   detail: "数据标注",
@@ -199,7 +210,9 @@ const VIEW_TITLES = {
   "prompt-templates": "提示词模板",
   "data-clean": "数据清洗",
   "data-search": "检索台",
-  "data-generate": "生成台",
+  "data-rewrite": "数据改写",
+  "data-generate": "数据生成",
+  "data-adversarial": "对抗生成",
   "llm-mine": "挖掘台",
   settings: "系统设置",
 };
@@ -230,11 +243,23 @@ const JOB_TYPE_META = {
     view: "data-search",
     icon: "🔍",
   },
+  data_rewrite: {
+    label: "数据改写",
+    module: "generate",
+    view: "data-rewrite",
+    icon: "↻",
+  },
   data_generate: {
     label: "数据生成",
     module: "generate",
     view: "data-generate",
     icon: "✦",
+  },
+  data_adversarial: {
+    label: "对抗生成",
+    module: "generate",
+    view: "data-adversarial",
+    icon: "⚡",
   },
   llm_mine: {
     label: "大模型挖掘",
@@ -248,6 +273,8 @@ const JOB_TYPE_META = {
 const VIEW_MODULE = {
   jobs: "jobs",
   datasets: "datasets",
+  upload: "datasets",
+  tables: "datasets",
   "dataset-search": "datasets",
   create: "annotate",
   detail: "annotate",
@@ -256,7 +283,9 @@ const VIEW_MODULE = {
   "prompt-templates": "prompt",
   "data-clean": "datasets",
   "data-search": "search",
+  "data-rewrite": "generate",
   "data-generate": "generate",
+  "data-adversarial": "generate",
   "llm-mine": "llm-mine",
 };
 
@@ -321,6 +350,10 @@ function goView(v) {
   if (v === "datasets") {
     loadManagedDatasets().catch((e) => toast(e.message, true));
   }
+  if (v === "tables") {
+    loadStagedOptions().catch(() => {});
+    if (typeof loadTablesPage === "function") loadTablesPage().catch((e) => toast(e.message, true));
+  }
   if (v === "dataset-search") {
     initDatasetSearchPage().catch((e) => toast(e.message, true));
   }
@@ -329,6 +362,9 @@ function goView(v) {
   }
   if (v === "data-clean") {
     initDataCleanPage().catch((e) => toast(e.message, true));
+  }
+  if (v === "data-rewrite" || v === "data-generate" || v === "data-adversarial") {
+    initDataGenPage(v).catch((e) => toast(e.message, true));
   }
   showView(v);
 }
@@ -2157,12 +2193,650 @@ document.getElementById("btn-pt-save-version")?.addEventListener("click", async 
   }
 });
 
+/** ---------- 数据表库（train/test × recent/stable 固定列两层表） ---------- */
+let tbCur = null;
+let tbOffset = 0;
+let tbTotal = 0;
+const TB_PAGE = 50;
+const TB_STATUS = { none: "未建", indexing: "构建中", ready: "就绪", error: "失败", empty: "空" };
+const TB_SPLIT_LABEL = { train: "训练集", test: "测试集" };
+const TB_TIER_LABEL = { recent: "近期层", stable: "稳定层" };
+const TB_COLS = ["index", "requestid", "text", "label", "cn_label", "tag"];
+
+async function loadTablesPage() {
+  const box = document.getElementById("tb-overview");
+  if (!box) return;
+  if (!document.getElementById("tbs-method").options.length) await tbsLoadModality();
+  const d = await api("/tables");
+  box.innerHTML = d.tables
+    .map(
+      (t) => `<div class="ds-item${tbCur && tbCur.table === t.table ? " active" : ""}" data-table="${t.table}" data-split="${t.split}" data-tier="${t.tier}">
+        <div class="dsi-name">${TB_SPLIT_LABEL[t.split]} · ${TB_TIER_LABEL[t.tier]} <span class="hint">${t.table}</span></div>
+        <div class="dsi-meta">${t.rows} 行 · 快速向量 ${TB_STATUS[t.tfidf] || "未建"} · BGE ${TB_STATUS[t.bge] || "未建"}</div></div>`
+    )
+    .join("");
+  box.querySelectorAll(".ds-item").forEach((el) =>
+    el.addEventListener("click", () => {
+      tbCur = { table: el.dataset.table, split: el.dataset.split, tier: el.dataset.tier };
+      tbOffset = 0;
+      loadTablesPage().catch((e) => toast(e.message, true));
+    })
+  );
+  if (tbCur) await loadTbRows();
+}
+
+async function loadTbRows() {
+  if (!tbCur) return;
+  const d = await api(`/tables/${tbCur.split}/${tbCur.tier}/rows?limit=${TB_PAGE}&offset=${tbOffset}`);
+  tbTotal = d.total || 0;
+  document.getElementById("tb-browse-title").textContent = `浏览：${tbCur.table}（共 ${tbTotal} 行）`;
+  document.getElementById("tb-head").innerHTML = `<tr>${TB_COLS.map((c) => `<th>${c}</th>`).join("")}</tr>`;
+  document.getElementById("tb-body").innerHTML = (d.rows || [])
+    .map(
+      (r) => `<tr>${TB_COLS.map((c) => {
+        const s = r[c] == null ? "" : String(r[c]);
+        return `<td title="${escapeHtml(s)}">${escapeHtml(s.length > 80 ? s.slice(0, 80) + "…" : s)}</td>`;
+      }).join("")}</tr>`
+    )
+    .join("");
+  const pages = Math.max(1, Math.ceil(tbTotal / TB_PAGE));
+  document.getElementById("tb-page-info").textContent = `第 ${Math.floor(tbOffset / TB_PAGE) + 1} / ${pages} 页`;
+  document.getElementById("btn-tb-prev").disabled = tbOffset <= 0;
+  document.getElementById("btn-tb-next").disabled = tbOffset + TB_PAGE >= tbTotal;
+  document.getElementById("btn-tb-promote").hidden = tbCur.tier !== "recent" || tbTotal === 0;
+}
+
+document.getElementById("btn-tb-prev")?.addEventListener("click", () => {
+  tbOffset = Math.max(0, tbOffset - TB_PAGE);
+  loadTbRows().catch((e) => toast(e.message, true));
+});
+document.getElementById("btn-tb-next")?.addEventListener("click", () => {
+  tbOffset += TB_PAGE;
+  loadTbRows().catch((e) => toast(e.message, true));
+});
+
+/** ---------- 数据上传（暂存区，不入库） ---------- */
+async function uploadAuthFetch(path, opts = {}) {
+  const headers = { ...(opts.headers || {}) };
+  const token = getToken();
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  const res = await fetch(API + path, { ...opts, headers });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(j.detail || res.statusText);
+  return j;
+}
+
+function showUploadPreview(meta, skipMap = false) {
+  upCurrent = meta;
+  resetUpQc();
+  const nameEl = document.getElementById('up-save-name');
+  if (nameEl) nameEl.value = String(meta.filename || '').split('.').slice(0, -1).join('.') || String(meta.filename || '');
+  const wrap = document.getElementById("up-preview-wrap");
+  document.getElementById("up-preview-title").textContent = `预览：${meta.filename}（前 ${(meta.preview || []).length} 行）`;
+  const cols = meta.columns || [];
+  document.getElementById("up-preview-head").innerHTML = `<tr><th class="up-idx">#</th>${cols.map((c) => `<th>${escapeHtml(c)}</th>`).join("")}</tr>`;
+  document.getElementById("up-preview-body").innerHTML = (meta.preview || [])
+    .map((r, i) => `<tr><td class="up-idx">${i + 1}</td>${cols.map((c) => {
+      const s = r[c] == null ? "" : String(r[c]);
+      return `<td>${escapeHtml(s)}</td>`;
+    }).join("")}</tr>`)
+    .join("");
+  wrap.hidden = false;
+  if (!skipMap) {
+    loadUpMapping(meta).catch((e) => toast(e.message || '读取映射失败', true));
+  }
+}
+
+const UP_TARGET_LABEL = { text: 'text（必填）', label: 'label（可选）', tag: 'tag（可选）', requestid: 'requestid（可选）', cn_label: 'cn_label（可选）' };
+
+/** 字段映射：列名与固定列同名则自动匹配，其余手动选择；确认后才能质检 */
+async function loadUpMapping(meta) {
+  const box = document.getElementById('up-map');
+  if (!box) return;
+  const r = await api(`/uploads/${meta.id}/mapping`);
+  const opts = (sel) => `<option value="">不映射</option>` + (r.columns || []).map((c) => `<option value="${escapeHtml(c)}"${c === sel ? ' selected' : ''}>${escapeHtml(c)}</option>`).join('');
+  const rows = (r.targets || []).map((t) => {
+    const auto = r.auto[t];
+    const tag = auto ? '<span class="hint">自动匹配</span>' : (r.required.includes(t) ? '<span class="hint" style="color:var(--danger-soft)">需手动映射</span>' : '<span class="hint">未匹配，可不映射</span>');
+    return `<div class="tb-guide-row" data-target="${t}"><span class="tb-guide-k">${UP_TARGET_LABEL[t] || t}</span><select class="up-m-sel">${opts(auto)}</select>${tag}</div>`;
+  }).join('');
+  box.innerHTML = `<div class="tb-guide-title">字段映射</div><p class="hint">列名与固定列同名的已自动匹配；其余请手动选择源列。确认映射后将自动质检。</p>${rows}<div class="tb-upload-row"><button type="button" id="btn-up-map-ok">确认映射</button></div>`;
+  box.hidden = false;
+  const confirmMap = async () => {
+    const mapping = {};
+    for (const row of box.querySelectorAll('.tb-guide-row')) {
+      const v = row.querySelector('.up-m-sel').value;
+      if (v) mapping[row.dataset.target] = v;
+      else if (r.required.includes(row.dataset.target)) {
+        toast(`请为 ${row.dataset.target} 选择源列`, true);
+        return;
+      }
+    }
+    const okBtn = document.getElementById('btn-up-map-ok');
+    if (okBtn) okBtn.disabled = true;
+    try {
+      const m = await api(`/uploads/${meta.id}/map`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mapping }) });
+      box.hidden = true;
+      showUploadPreview(m, true);
+      toast('字段映射完成，正在质检…');
+      runUpAnalyze();
+    } catch (err) {
+      if (okBtn) okBtn.disabled = false;
+      toast(err.message || '映射失败', true);
+    }
+  };
+  document.getElementById('btn-up-map-ok').addEventListener('click', confirmMap);
+  if (!(r.unmapped || []).some((t) => r.required.includes(t))) confirmMap();
+}
+
+document.getElementById("btn-up-upload")?.addEventListener("click", async () => {
+  const f = document.getElementById("up-file").files[0];
+  const st = document.getElementById("up-status");
+  const upBtn = document.getElementById("btn-up-upload");
+  if (!f) {
+    toast("请先选择 CSV / Excel 文件", true);
+    return;
+  }
+  upBtn.disabled = true;
+  st.textContent = "上传中…";
+  try {
+    const fd = new FormData();
+    fd.append("file", f);
+    const j = await uploadAuthFetch("/uploads", { method: "POST", body: fd });
+    const miss = (j.missing_required || []).length ? `，注意：缺少必填列 ${j.missing_required.join(",")}，暂不能入库` : "";
+    st.textContent = `已暂存 ${j.rows} 行${miss}`;
+    toast(`已暂存：${j.filename}`, !!(j.missing_required || []).length);
+    document.getElementById("up-file").value = "";
+    document.getElementById("up-drop-main").textContent = `已上传：${j.filename}（点击可重新选择）`;
+    showUploadPreview(j);
+  } catch (err) {
+    upBtn.disabled = false;
+    st.textContent = err.message || "上传失败";
+    toast(err.message || "上传失败", true);
+  }
+});
+
+/** 点击上传框直接选择文件（隐藏原生按钮），选中后才可上传 */
+const upDrop = document.getElementById("up-drop");
+const upFileInput = document.getElementById("up-file");
+function upOnFileChosen() {
+  const f = upFileInput?.files?.[0];
+  if (!f) return;
+  document.getElementById("up-drop-main").textContent = `已选择：${f.name}`;
+  document.getElementById("up-status").textContent = "点击「上传」开始";
+  document.getElementById("btn-up-upload").disabled = false;
+}
+upDrop?.addEventListener("click", () => upFileInput?.click());
+upDrop?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    upFileInput?.click();
+  }
+});
+upDrop?.addEventListener("dragover", (e) => {
+  e.preventDefault();
+  upDrop.classList.add("drag");
+});
+upDrop?.addEventListener("dragleave", () => upDrop.classList.remove("drag"));
+upDrop?.addEventListener("drop", (e) => {
+  e.preventDefault();
+  upDrop.classList.remove("drag");
+  if (e.dataTransfer?.files?.length) {
+    upFileInput.files = e.dataTransfer.files;
+    upOnFileChosen();
+  }
+});
+upFileInput?.addEventListener("change", upOnFileChosen);
+
+/** ---------- 数据上传：预览 → 分析质检 → 保存到磁盘 ---------- */
+let upCurrent = null;
+const UP_LEVEL = { ok: '通过', warn: '提示', risk: '风险' };
+
+function resetUpQc() {
+  const qc = document.getElementById('up-qc');
+  if (qc) qc.hidden = true;
+  const pv = document.getElementById('up-preview-wrap');
+  if (pv && upCurrent) pv.hidden = false;
+  const ig = document.getElementById('up-ignore');
+  if (ig) ig.checked = false;
+}
+
+const UP_FIX_LABEL = {
+  empty_text: '删除空 text 行',
+  empty_label: '删除空 label 行',
+  empty_tag: '删除空 tag 行',
+  dup_text: '删除重复行',
+  text_len: '删除过短/过长行',
+  garbled: '删除乱码行',
+  label_conflict: '删除冲突行（保留首条）',
+  extra_cols: '去掉额外列',
+  required_cols: '补充缺失列',
+};
+const UP_FIX_DELETES = new Set(['empty_text', 'empty_label', 'empty_tag', 'dup_text', 'text_len', 'garbled', 'label_conflict']);
+
+function renderUpQc(r) {
+  const s = r.summary || {};
+  document.getElementById('up-qc-summary').textContent = `风险 ${s.risk || 0} · 提示 ${s.warn || 0} · 通过 ${s.ok || 0}（共 ${r.rows} 行）`;
+  document.getElementById('up-qc-list').innerHTML = (r.items || [])
+    .map((it) => {
+      const rows = (it.rows || []).length ? `<div class='up-qc-rows'>示例行：${it.rows.join('、')}</div>` : '';
+      const fixable = it.level !== 'ok' && UP_FIX_LABEL[it.key];
+      const btn = fixable ? `<button type='button' class='secondary up-qc-fix' data-key='${it.key}'>修复</button>` : '';
+      return `<div class='up-qc-item lv-${it.level}' data-key='${it.key}' data-info='${escapeHtml(JSON.stringify({ missing: it.missing || [], extra: it.extra || [], targets: it.map_targets || [] }))}'><div class='up-qc-head'><div class='up-qc-head-l'><span class='up-qc-badge'>${UP_LEVEL[it.level] || it.level}</span><strong>${escapeHtml(it.name)}</strong></div>${btn}</div><div class='up-qc-detail'>${escapeHtml(it.detail)}</div>${rows}<div class='up-qc-guide' hidden></div></div>`;
+    })
+    .join('');
+  document.getElementById('up-ignore-wrap').hidden = !(s.risk > 0);
+  document.getElementById('up-ignore').checked = false;
+  document.querySelectorAll('#up-qc-list .up-qc-fix').forEach((b) => {
+    b.addEventListener('click', () => fixUpItem(b));
+  });
+}
+
+/** 点「修复」：在该项下方展开引导区，确认后才真正执行 */
+function fixUpItem(btn) {
+  if (!upCurrent) return;
+  const item = btn.closest('.up-qc-item');
+  const guide = item.querySelector('.up-qc-guide');
+  if (!guide.hidden) {
+    guide.hidden = true;
+    return;
+  }
+  const key = btn.dataset.key;
+  let info = {};
+  try { info = JSON.parse(item.dataset.info || '{}'); } catch (_) { /* ignore */ }
+  let body = '';
+  if (key === 'required_cols') {
+    body = `<div class='up-g-hint'>缺失的必填列需要一个默认值，每行都会填入：</div>` + (info.missing || []).map((c) => `<div class='up-g-row'><span class='up-g-k'>${c}</span><input type='text' class='up-g-def' data-col='${c}' value='default' maxlength='64' /></div>`).join('');
+  } else if (key === 'extra_cols') {
+    const tg = info.targets || [];
+    const opts = `<option value=''>删除此列</option>` + tg.map((t) => `<option value='${t}'>映射为 ${t}</option>`).join('');
+    body = `<div class='up-g-hint'>额外列可映射到缺失的固定列，选「删除此列」则丢弃：</div>` + (info.extra || []).map((c) => `<div class='up-g-row'><span class='up-g-k'>${escapeHtml(c)}</span><select class='up-g-map' data-col='${escapeHtml(c)}'>${opts}</select></div>`).join('');
+  } else {
+    body = `<div class='up-g-hint'>${UP_FIX_LABEL[key] || '修复'}，该操作会直接修改暂存文件。</div>`;
+  }
+  guide.innerHTML = `${body}<div class='up-g-actions'><button type='button' class='up-g-ok'>确认修复</button><button type='button' class='secondary up-g-cancel'>取消</button></div>`;
+  guide.hidden = false;
+  guide.querySelector('.up-g-cancel').addEventListener('click', () => { guide.hidden = true; });
+  guide.querySelector('.up-g-ok').addEventListener('click', () => {
+    const options = { defaults: {}, mapping: {} };
+    let bad = false;
+    guide.querySelectorAll('.up-g-def').forEach((i) => {
+      const v = i.value.trim();
+      if (!v) bad = true;
+      options.defaults[i.dataset.col] = v;
+    });
+    if (bad) {
+      toast('默认值不能为空', true);
+      return;
+    }
+    guide.querySelectorAll('.up-g-map').forEach((s) => {
+      if (s.value) options.mapping[s.dataset.col] = s.value;
+    });
+    runUpFix(key, options, guide.querySelector('.up-g-ok'), btn);
+  });
+}
+
+async function runUpFix(key, options, okBtn, btn) {
+  okBtn.disabled = true;
+  okBtn.textContent = '修复中…';
+  btn.disabled = true;
+  try {
+    const r = await api(`/uploads/${upCurrent.id}/fix`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key, options }),
+    });
+    upCurrent = r.meta;
+    renderUpQc(r.report);
+    toast(r.removed > 0 ? `已修复，移除 ${r.removed} 行` : '已修复');
+  } catch (err) {
+    btn.disabled = false;
+    okBtn.disabled = false;
+    okBtn.textContent = '确认修复';
+    toast(err.message || '修复失败', true);
+  }
+}
+
+document.getElementById('btn-up-back')?.addEventListener('click', () => {
+  document.getElementById('up-qc').hidden = true;
+  document.getElementById('up-preview-wrap').hidden = false;
+  if (upCurrent) showUploadPreview(upCurrent, true);
+});
+
+/** 确认映射后自动质检（无需再点按钮） */
+async function runUpAnalyze() {
+  if (!upCurrent) return;
+  try {
+    const r = await api(`/uploads/${upCurrent.id}/analyze`, { method: 'POST' });
+    renderUpQc(r);
+    document.getElementById('up-preview-wrap').hidden = true;
+    document.getElementById('up-qc').hidden = false;
+  } catch (err) {
+    toast(err.message || '质检失败', true);
+  }
+}
+
+document.getElementById('btn-up-save')?.addEventListener('click', async () => {
+  if (!upCurrent) return;
+  const risky = !document.getElementById('up-ignore-wrap').hidden;
+  const ignore = !!document.getElementById('up-ignore').checked;
+  if (risky && !ignore) {
+    toast('存在风险项：请勾选「忽略并保存」，或修正文件后重新上传', true);
+    return;
+  }
+  const btn = document.getElementById('btn-up-save');
+  btn.disabled = true;
+  try {
+    const r = await api(`/uploads/${upCurrent.id}/save`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: document.getElementById('up-save-name').value.trim(),
+        zone: document.getElementById('up-save-zone').value,
+        ignore_risks: ignore,
+      }),
+    });
+    toast(`已保存到磁盘：#${r.dataset_id} ${r.name}（${r.row_count} 行）${r.indexing ? '，向量索引后台构建中' : ''}`);
+    upCurrent = null;
+    document.getElementById('up-preview-wrap').hidden = true;
+    dsCurrentId = r.dataset_id;
+    dsZoneFilter = '';
+    document.querySelectorAll('#ds-zone-filter .ds-mod-chip').forEach((c, i) => c.classList.toggle('active', i === 0));
+    goView('datasets');
+  } catch (err) {
+    btn.disabled = false;
+    toast(err.message || '保存失败', true);
+  }
+});
+
+/** ---------- 数据表库：引导式入库（缺列映射 / 默认值） ---------- */
+let tbGuideOk = false;
+let tbGuideFor = 0;
+let tbGuideState = { mapping: {}, defaults: {} };
+const TB_COL_LABEL = { text: "text（必填）", label: "label（必填）", tag: "tag（必填）", requestid: "requestid（可选）", cn_label: "cn_label（可选）" };
+
+function renderTbGuide(info) {
+  const box = document.getElementById("tb-guide");
+  if (!box) return;
+  const cols = info.columns || [];
+  const targets = [...(info.missing_required || []), ...(info.missing_optional || [])];
+  const opts = `<option value="">不映射</option>` + cols.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join("");
+  const rows = targets
+    .map((t) => {
+      const noDefault = t === "text";
+      return `<div class="tb-guide-row" data-target="${t}"><span class="tb-guide-k">${TB_COL_LABEL[t] || t}</span><select class="tb-g-map">${opts}</select>${noDefault ? "" : `<span class="hint">或默认值</span><input class="tb-g-def" type="text" value="default" maxlength="64" />`}</div>`;
+    })
+    .join("");
+  const extra = (info.extra_columns || []).length
+    ? `<p class="hint">额外列：${info.extra_columns.map(escapeHtml).join("、")}。可在上面把它们映射为缺失列，未映射的额外列入库时会被丢弃。</p>`
+    : "";
+  box.innerHTML = `<div class="tb-guide-title">入库前需要补全列</div><p class="hint">缺失列可选择一个源列映射过去，或填写默认值（映射优先）。</p>${rows}${extra}<div class="tb-upload-row"><button type="button" id="btn-tb-guide-ok">确认并入库</button><button type="button" class="secondary" id="btn-tb-guide-cancel">取消</button></div>`;
+  box.hidden = false;
+  document.getElementById("btn-tb-guide-cancel").addEventListener("click", () => { box.hidden = true; });
+  document.getElementById("btn-tb-guide-ok").addEventListener("click", () => {
+    const mapping = {};
+    const defaults = {};
+    for (const row of box.querySelectorAll(".tb-guide-row")) {
+      const t = row.dataset.target;
+      const m = row.querySelector(".tb-g-map").value;
+      const d = (row.querySelector(".tb-g-def")?.value || "").trim();
+      if (m) mapping[t] = m;
+      else if (d) defaults[t] = d;
+      if (!m && !d && (info.missing_required || []).includes(t)) {
+        toast(`请为 ${t} 选择映射列或填写默认值`, true);
+        return;
+      }
+    }
+    tbGuideState = { mapping, defaults };
+    tbGuideOk = true;
+    box.hidden = true;
+    document.getElementById("btn-tb-upload").click();
+  });
+}
+
+/** ---------- 数据表库：从暂存文件入库 ---------- */
+async function loadStagedOptions() {
+  const sel = document.getElementById("tb-staged");
+  if (!sel) return;
+  const list = (await api("/datasets")) || [];
+  const files = list.filter((d) => d.has_raw_archive);
+  const ready = files.filter((d) => d.import_ready);
+  sel.innerHTML = files.length
+    ? files
+        .map((d) => {
+          const miss = d.import_missing || [];
+          return `<option value="${d.id}">#${d.id} ${escapeHtml(d.name || "未命名")}（${d.row_count || 0} 行${d.import_ready ? "" : miss.length ? `，缺列：${escapeHtml(miss.join(","))}` : "，无法读取"}）</option>`;
+        })
+        .join("")
+    : `<option value="">（暂无可选数据集，请先到「数据上传」页上传并保存）</option>`;
+  if (files.length) sel.value = String((ready[0] || files[0]).id);
+}
+
+document.getElementById("btn-tb-staged-refresh")?.addEventListener("click", () => loadStagedOptions().catch((e) => toast(e.message, true)));
+
+document.getElementById("tb-split")?.addEventListener("change", () => {
+  const isTest = document.getElementById("tb-split").value === "test";
+  const r = document.getElementById("tb-ratio");
+  if (isTest) r.value = 0;
+  r.disabled = isTest;
+});
+
+document.getElementById("btn-tb-upload")?.addEventListener("click", async () => {
+  const split = document.getElementById("tb-split").value;
+  const tier = document.getElementById("tb-tier").value;
+  const datasetId = +document.getElementById("tb-staged").value;
+  const ratio = Math.min(90, Math.max(0, +document.getElementById("tb-ratio").value || 0)) / 100;
+  const st = document.getElementById("tb-upload-status");
+  if (!datasetId) {
+    toast("请先选择数据集", true);
+    return;
+  }
+  const importBtn = document.getElementById("btn-tb-upload");
+  if (!tbGuideOk || tbGuideFor !== datasetId) {
+    tbGuideOk = false;
+    tbGuideState = { mapping: {}, defaults: {} };
+    importBtn.disabled = true;
+    try {
+      const info = await api(`/tables/inspect-dataset/${datasetId}`);
+      importBtn.disabled = false;
+      tbGuideFor = datasetId;
+      if ((info.missing_required || []).length || ((info.extra_columns || []).length && (info.missing_optional || []).length)) {
+        renderTbGuide(info);
+        return;
+      }
+    } catch (err) {
+      importBtn.disabled = false;
+      toast(err.message || "读取数据集失败", true);
+      return;
+    }
+  }
+  importBtn.disabled = true;
+  st.textContent = "入库中…";
+  try {
+    const j = await api(`/tables/${split}/${tier}/import-dataset`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dataset_id: datasetId, test_ratio: ratio, mapping: tbGuideState.mapping, defaults: tbGuideState.defaults }),
+    });
+    const bad = j.rejected ? `，${j.rejected} 行不合规已拒绝（${(j.errors || []).slice(0, 3).map((e) => `第${e.row}行 ${e.reason}`).join("；")}）` : "";
+    const testPart = j.test_inserted ? `，另有 ${j.test_inserted} 行切分到 ${j.test_table}` : "";
+    st.textContent = `已入库 ${j.inserted} 行${testPart}${bad}；向量索引后台构建中`;
+    toast(`已写入 ${j.table}：${j.inserted} 行${testPart}`, !!j.rejected && !j.inserted);
+    tbCur = { table: j.table, split, tier };
+    tbOffset = 0;
+    await loadTablesPage();
+    [3000, 10000, 30000].forEach((ms) => setTimeout(() => loadTablesPage().catch(() => {}), ms));
+  } catch (err) {
+    importBtn.disabled = false;
+    st.textContent = err.message || "入库失败";
+    toast(err.message || "入库失败", true);
+  }
+});
+
+/** 入库成功后按钮保持变浅；用户改动数据集 / 区 / 层 / 比例后恢复可点 */
+["tb-staged", "tb-split", "tb-tier", "tb-ratio"].forEach((id) => {
+  document.getElementById(id)?.addEventListener("change", () => {
+    const b = document.getElementById("btn-tb-upload");
+    if (b) b.disabled = false;
+    if (id === "tb-staged") {
+      tbGuideOk = false;
+      const g = document.getElementById("tb-guide");
+      if (g) g.hidden = true;
+    }
+  });
+});
+
+document.getElementById("btn-tb-promote")?.addEventListener("click", async () => {
+  if (!tbCur || tbCur.tier !== "recent") return;
+  if (!confirm(`确认将 ${tbCur.table} 的全部数据转入稳定层？转入后近期层将清空。`)) return;
+  try {
+    const r = await api(`/tables/${tbCur.split}/recent/promote`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ indexes: null }),
+    });
+    toast(`已转入稳定层 ${r.moved} 行`);
+    tbOffset = 0;
+    await loadTablesPage();
+  } catch (err) {
+    toast(err.message || "转入失败", true);
+  }
+});
+
+/** ---------- 数据表库 · 检索（按所选库自动判断模态） ---------- */
+let tbsConnected = null;
+
+function tbsRenderRows(cols, rows) {
+  document.getElementById("tbs-head").innerHTML = `<tr>${cols.map((c) => `<th>${escapeHtml(c)}</th>`).join("")}</tr>`;
+  document.getElementById("tbs-body").innerHTML = rows
+    .map((r) => `<tr>${r.map((v) => {
+      const s = v == null ? "" : String(v);
+      return `<td title="${escapeHtml(s)}">${escapeHtml(s.length > 80 ? s.slice(0, 80) + "…" : s)}</td>`;
+    }).join("")}</tr>`)
+    .join("");
+}
+
+function tbsUpdateMethodUI() {
+  const m = document.getElementById("tbs-method").value;
+  const isSql = m === "sql";
+  document.getElementById("tbs-plain").hidden = isSql;
+  document.getElementById("tbs-sql").hidden = !isSql;
+}
+
+async function tbsLoadModality() {
+  const split = document.getElementById("tbs-split").value;
+  const d = await api(`/tables/${split}/modality`);
+  document.getElementById("tbs-modality").textContent = `模态：${d.modality === "text" ? "文本" : d.modality}（自动判断）`;
+  const sel = document.getElementById("tbs-method");
+  sel.innerHTML = d.methods
+    .map((m) => `<option value="${m.id}"${m.enabled ? "" : " disabled"}>${escapeHtml(m.name)}${m.enabled ? "" : `（${escapeHtml(m.note || "暂未实现")}）`}</option>`)
+    .join("");
+  const tsel = document.getElementById("tbs-sql-table");
+  tsel.innerHTML = [`${split}_recent`, `${split}_stable`, `${split}_all`]
+    .map((t) => `<option value="${t}">${t}${t.endsWith("_all") ? "（合并视图）" : ""}</option>`)
+    .join("");
+  tbsConnected = null;
+  document.getElementById("tbs-sql-box").hidden = true;
+  document.getElementById("tbs-sql-status").textContent = "未连接";
+  tbsUpdateMethodUI();
+}
+
+document.getElementById("tbs-split")?.addEventListener("change", () => tbsLoadModality().catch((e) => toast(e.message, true)));
+document.getElementById("tbs-method")?.addEventListener("change", tbsUpdateMethodUI);
+
+document.getElementById("btn-tbs-connect")?.addEventListener("click", async () => {
+  const table = document.getElementById("tbs-sql-table").value;
+  try {
+    const r = await api("/tables/sql/connect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ table }),
+    });
+    tbsConnected = r.table;
+    document.getElementById("tbs-sql-status").textContent = `已连接 ${r.table} · 列：${r.columns.join(", ")}`;
+    document.getElementById("tbs-sql-box").hidden = false;
+    const ta = document.getElementById("tbs-sql-text");
+    if (!ta.value.trim()) ta.value = r.sample_sql;
+  } catch (err) {
+    toast(err.message || "连接失败", true);
+  }
+});
+
+document.getElementById("btn-tbs-sql-run")?.addEventListener("click", async () => {
+  if (!tbsConnected) {
+    toast("请先选择表并点击连接", true);
+    return;
+  }
+  const st = document.getElementById("tbs-status");
+  st.textContent = "执行中…";
+  try {
+    const r = await api("/tables/sql/query", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ table: tbsConnected, sql: document.getElementById("tbs-sql-text").value, limit: 500 }),
+    });
+    tbsRenderRows(r.columns, r.rows);
+    st.textContent = `共 ${r.count} 行${r.truncated ? "（已截断）" : ""}`;
+  } catch (err) {
+    st.textContent = "失败";
+    toast(err.message || "SQL 执行失败", true);
+  }
+});
+
+document.getElementById("btn-tbs-run")?.addEventListener("click", async () => {
+  const split = document.getElementById("tbs-split").value;
+  const method = document.getElementById("tbs-method").value;
+  const query = document.getElementById("tbs-query").value.trim();
+  const st = document.getElementById("tbs-status");
+  if (!query) {
+    toast("请输入检索内容", true);
+    return;
+  }
+  st.textContent = "检索中…";
+  try {
+    const r = await api(`/tables/${split}/search`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ method, query, top_k: +document.getElementById("tbs-topk").value || 20 }),
+    });
+    if (r.hits) {
+      tbsRenderRows(["tier", "index", "score", "text", "label", "tag"], r.hits.map((h) => [h.tier, h.index, h.score.toFixed(3), h.text, h.label, h.tag]));
+      const extra = (r.skipped_tiers || []).length ? `（空表已跳过：${r.skipped_tiers.join(",")}）` : "";
+      st.textContent = `共 ${r.count} 条${extra}`;
+    } else {
+      tbsRenderRows(r.columns, r.rows);
+      st.textContent = `共 ${r.count} 条 · 实际检索词：${(r.expanded_keywords || []).join("、")}`;
+    }
+  } catch (err) {
+    st.textContent = "失败";
+    toast(err.message || "检索失败", true);
+  }
+});
+
 /** ---------- 数据管理（一级：库 / 检索 / 清洗） ---------- */
 let dsQuery = "";
 let dsQueryTimer = null;
-let dsModalityFilter = "";
+let dsZoneFilter = "";
 let dsCurrentId = null;
 let dsCache = [];
+
+const DS_ZONE_LABEL = { train: "训练集", test: "测试集", temp: "临时区" };
+
+async function promoteCurrentDataset(zone) {
+  if (!dsCurrentId) return;
+  if (!confirm(`确认将该数据集转入${DS_ZONE_LABEL[zone] || zone}？转入后将持久保存并建立向量索引。`)) return;
+  try {
+    const d = await api(`/datasets/${dsCurrentId}/promote`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ zone, build_vectors: true }),
+    });
+    toast(`已转入${DS_ZONE_LABEL[d.zone] || d.zone}`);
+    await loadManagedDatasets(d.id);
+  } catch (err) {
+    toast(err.message || "转正失败", true);
+  }
+}
 
 const DS_MODALITY_LABEL = {
   text: "文本",
@@ -2190,9 +2864,7 @@ function renderDsPreview(preview) {
           .map((c) => {
             const v = r[c];
             const s = v == null ? "" : String(v);
-            return `<td title="${escapeHtml(s)}">${escapeHtml(
-              s.length > 80 ? s.slice(0, 80) + "…" : s
-            )}</td>`;
+            return `<td>${escapeHtml(s)}</td>`;
           })
           .join("")}</tr>`
     )
@@ -2304,7 +2976,7 @@ async function loadManagedDatasets(selectId) {
   try {
     const params = new URLSearchParams();
     if (dsQuery.trim()) params.set("q", dsQuery.trim());
-    if (dsModalityFilter) params.set("modality", dsModalityFilter);
+    if (dsZoneFilter) params.set("zone", dsZoneFilter);
     const qs = params.toString();
     dsCache = (await api(`/datasets${qs ? `?${qs}` : ""}`)) || [];
     if (!dsCache.length) {
@@ -2314,7 +2986,7 @@ async function loadManagedDatasets(selectId) {
         .map((d) => {
           const mod = DS_MODALITY_LABEL[d.modality] || d.modality || "—";
           return `<div class="ds-item${dsCurrentId === d.id ? " active" : ""}" data-id="${d.id}">
-            <div class="dsi-name">#${d.id} ${escapeHtml(d.name || "未命名")}</div>
+            <div class="dsi-name">#${d.id} ${escapeHtml(d.name || "未命名")} <span class="ds-zone-badge zone-${escapeHtml(d.zone || "train")}">${escapeHtml(DS_ZONE_LABEL[d.zone] || d.zone || "训练集")}</span></div>
             <div class="dsi-meta">${escapeHtml(mod)} · ${d.file_format || "—"} · ${
               d.row_count || 0
             } 行 · ${escapeHtml(d.status || "—")}</div>
@@ -2340,10 +3012,40 @@ async function loadManagedDatasets(selectId) {
   }
 }
 
+let dsPvOffset = 0;
+let dsPvTotal = 0;
+const DS_PV_PAGE = 100;
+
+/** 点击数据集即加载：完整表格结构（全部列）与完整内容，分页。 */
+async function loadDsTable(offset = 0) {
+  if (!dsCurrentId) return;
+  const id = dsCurrentId;
+  const info = document.getElementById("ds-preview-info");
+  if (info) info.textContent = "加载中…";
+  try {
+    const d = await api(`/datasets/${id}/table?limit=${DS_PV_PAGE}&offset=${offset}`);
+    if (id !== dsCurrentId) return;
+    dsPvOffset = d.offset || 0;
+    dsPvTotal = d.total || 0;
+    renderDsPreview(d.rows || []);
+    const pages = Math.max(1, Math.ceil(dsPvTotal / DS_PV_PAGE));
+    if (info) info.textContent = `共 ${dsPvTotal} 行 · ${(d.columns || []).length} 列 · 第 ${Math.floor(dsPvOffset / DS_PV_PAGE) + 1} / ${pages} 页`;
+    document.getElementById("btn-ds-pv-prev").disabled = dsPvOffset <= 0;
+    document.getElementById("btn-ds-pv-next").disabled = dsPvOffset + DS_PV_PAGE >= dsPvTotal;
+  } catch (err) {
+    if (info) info.textContent = "";
+    renderDsPreview([]);
+    toast(err.message || "预览失败", true);
+  }
+}
+
+document.getElementById("btn-ds-pv-prev")?.addEventListener("click", () => loadDsTable(Math.max(0, dsPvOffset - DS_PV_PAGE)));
+document.getElementById("btn-ds-pv-next")?.addEventListener("click", () => loadDsTable(dsPvOffset + DS_PV_PAGE));
+
 async function openManagedDataset(id) {
   const tid = +id;
   if (!tid) return;
-  const d = await api(`/datasets/${tid}?preview=true`);
+  const d = await api(`/datasets/${tid}?preview=false`);
   dsCurrentId = tid;
   const detail = document.getElementById("ds-detail");
   if (detail) detail.hidden = false;
@@ -2357,12 +3059,30 @@ async function openManagedDataset(id) {
 
   if (nameEl) nameEl.value = d.name || "";
   if (descEl) descEl.value = d.description || "";
+  const setTxt = (id, v) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = v;
+  };
+  setTxt("ds-stat-rows", String(d.row_count || 0));
+  setTxt("ds-stat-zone", DS_ZONE_LABEL[d.zone] || d.zone || "训练集");
+  setTxt("ds-stat-vec", d.vector_ready ? `就绪 · ${d.vector_count || 0}` : d.status === "indexing" ? "构建中" : "未建");
+  setTxt("ds-stat-status", d.status || "—");
   if (metaEl) {
     const vec = d.vector_ready ? `向量就绪 d=${d.vector_dim || "—"}` : "向量未建";
-    metaEl.textContent = `#${d.id} · 存储 ${d.storage || "files"} · ${
+    const zoneTxt = DS_ZONE_LABEL[d.zone] || d.zone || "训练集";
+    const expTxt =
+      d.zone === "temp" && d.expires_at
+        ? ` · 过期 ${new Date(d.expires_at + "Z").toLocaleString()}`
+        : "";
+    metaEl.textContent = `#${d.id} · ${zoneTxt}${expTxt} · 存储 ${d.storage || "files"} · ${
       d.row_count || 0
     } 行 · ${vec} · ${d.status || "—"}`;
   }
+  const isTemp = d.zone === "temp";
+  const bp1 = document.getElementById("btn-ds-promote");
+  const bp2 = document.getElementById("btn-ds-promote-test");
+  if (bp1) bp1.hidden = !isTemp;
+  if (bp2) bp2.hidden = !isTemp;
   if (fileLabel) {
     fileLabel.textContent = d.has_file
       ? `${d.original_filename || "训练包"} · ${d.row_count || 0} 条 · JSONL+CSV`
@@ -2378,7 +3098,13 @@ async function openManagedDataset(id) {
   if (d.status === "error" && d.error_message) {
     toast(d.error_message, true);
   }
-  renderDsPreview(d.preview || []);
+  if (d.has_file) {
+    loadDsTable(0);
+  } else {
+    renderDsPreview([]);
+    const pvInfo = document.getElementById("ds-preview-info");
+    if (pvInfo) pvInfo.textContent = "";
+  }
   document.querySelectorAll("#ds-list .ds-item").forEach((el) => {
     el.classList.toggle("active", +el.dataset.id === tid);
   });
@@ -3014,15 +3740,18 @@ document.getElementById("ds-q")?.addEventListener("input", (e) => {
   }, 200);
 });
 
-document.getElementById("ds-modality-filter")?.addEventListener("click", (e) => {
+document.getElementById("ds-zone-filter")?.addEventListener("click", (e) => {
   const chip = e.target.closest(".ds-mod-chip");
   if (!chip || chip.disabled) return;
-  dsModalityFilter = chip.dataset.mod || "";
+  dsZoneFilter = chip.dataset.zone || "";
   document
-    .querySelectorAll("#ds-modality-filter .ds-mod-chip")
+    .querySelectorAll("#ds-zone-filter .ds-mod-chip")
     .forEach((c) => c.classList.toggle("active", c === chip));
   loadManagedDatasets().catch((err) => toast(err.message, true));
 });
+
+document.getElementById("btn-ds-promote")?.addEventListener("click", () => promoteCurrentDataset("train"));
+document.getElementById("btn-ds-promote-test")?.addEventListener("click", () => promoteCurrentDataset("test"));
 
 document.getElementById("btn-ds-new")?.addEventListener("click", () => {
   const modal = document.getElementById("ds-create-modal");
@@ -3119,6 +3848,17 @@ document.getElementById("form-ds-create")?.addEventListener("submit", async (e) 
     fd.append("file", fileInput.files[0]);
     fd.append("id_column", idCol);
     fd.append("text_column", textCol);
+    const zone = document.getElementById("ds-create-zone")?.value || "train";
+    fd.append("zone", zone);
+    fd.append("purpose", document.getElementById("ds-create-purpose")?.value || "");
+    fd.append(
+      "label_column",
+      (document.getElementById("ds-create-label-column")?.value || "").trim()
+    );
+    fd.append(
+      "allow_duplicate",
+      document.getElementById("ds-create-allow-dup")?.checked ? "true" : "false"
+    );
     const headers = {};
     const token = getToken();
     if (token) headers["Authorization"] = `Bearer ${token}`;
@@ -3135,7 +3875,11 @@ document.getElementById("form-ds-create")?.addEventListener("submit", async (e) 
     const modal = document.getElementById("ds-create-modal");
     if (modal) modal.hidden = true;
     resetDsCreateColmap();
-    toast(`已创建数据集 #${d.id}（${d.row_count || 0} 行，id/text 已按所选列生成）`);
+    const zoneLabel = { train: "训练集", test: "测试集", temp: "临时区" }[d.zone] || d.zone;
+    toast(
+      `已创建数据集 #${d.id}（${zoneLabel}，${d.row_count || 0} 行）` +
+        (d.zone === "temp" ? "，将在 24 小时后自动清理" : "")
+    );
     dsCurrentId = d.id;
     await loadManagedDatasets(d.id);
   } catch (err) {
@@ -3143,35 +3887,11 @@ document.getElementById("form-ds-create")?.addEventListener("submit", async (e) 
   }
 });
 
-document.getElementById("btn-ds-save")?.addEventListener("click", async () => {
-  if (!dsCurrentId) {
-    toast("请先选择数据集", true);
-    return;
-  }
-  const name = (document.getElementById("ds-name")?.value || "").trim();
-  if (!name) {
-    toast("名称不能为空", true);
-    return;
-  }
-  try {
-    await api(`/datasets/${dsCurrentId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name,
-        description: (document.getElementById("ds-description")?.value || "").trim() || null,
-      }),
-    });
-    toast("已保存");
-    await loadManagedDatasets(dsCurrentId);
-  } catch (e) {
-    toast(e.message, true);
-  }
-});
-
 document.getElementById("btn-ds-delete")?.addEventListener("click", async () => {
   if (!dsCurrentId) return;
   if (!window.confirm(`确定删除数据集 #${dsCurrentId}？此操作不可恢复。`)) return;
+  const delBtn = document.getElementById("btn-ds-delete");
+  delBtn.disabled = true;
   try {
     await api(`/datasets/${dsCurrentId}`, { method: "DELETE" });
     toast("已删除");
@@ -3180,11 +3900,15 @@ document.getElementById("btn-ds-delete")?.addEventListener("click", async () => 
     showDsDetailEmpty();
   } catch (e) {
     toast(e.message, true);
+  } finally {
+    delBtn.disabled = false;
   }
 });
 
 document.getElementById("btn-ds-download")?.addEventListener("click", async () => {
   if (!dsCurrentId) return;
+  const dlBtn = document.getElementById("btn-ds-download");
+  dlBtn.disabled = true;
   try {
     const headers = {};
     const token = getToken();
@@ -3209,6 +3933,8 @@ document.getElementById("btn-ds-download")?.addEventListener("click", async () =
     URL.revokeObjectURL(url);
   } catch (e) {
     toast(e.message, true);
+  } finally {
+    dlBtn.disabled = false;
   }
 });
 
@@ -3264,6 +3990,13 @@ function getDcScoreThreshold() {
   return dcAppliedScoreThreshold;
 }
 
+/** 是否有可用的数值 score（null/空 = 模型无结果，阈值与反选不作用） */
+function dcHasNumericScore(r) {
+  if (!r || r.score == null || r.score === "") return false;
+  const sc = Number(r.score);
+  return Number.isFinite(sc);
+}
+
 function syncDcApplyScoreButton() {
   const btn = document.getElementById("btn-dc-apply-score");
   if (!btn) return;
@@ -3311,23 +4044,32 @@ function applyDcScoreThreshold(opts = {}) {
   }
   dcAppliedScoreThreshold = thr;
   dcInvertApplied = false;
-  // 只改勾选，不删行：全部 hits 仍展示
-  dcMatchSelectedIds = new Set(
-    hits
-      .filter((r) => {
-        if (r.score == null || r.score === "") return false;
-        const sc = Number(r.score);
-        return Number.isFinite(sc) && sc >= thr;
-      })
-      .map((r) => (r.id != null ? String(r.id) : ""))
-      .filter(Boolean)
-  );
+  // 有分：≥ thr 选中，否则取消；score=null：阈值不作用，仅保留原手动勾选
+  const next = new Set();
+  let scoredN = 0;
+  let nullN = 0;
+  for (const r of hits) {
+    const id = r.id != null ? String(r.id) : "";
+    if (!id) continue;
+    if (!dcHasNumericScore(r)) {
+      nullN += 1;
+      if (dcMatchSelectedIds.has(id)) next.add(id);
+      continue;
+    }
+    scoredN += 1;
+    if (Number(r.score) >= thr) next.add(id);
+  }
+  dcMatchSelectedIds = next;
   renderDcTablePage();
   syncDcInvertButton();
   syncDcApplyScoreButton();
   if (!silent) {
     const total = hits.length;
-    toast(`已应用阈值 ≥ ${thr}：选中 ${dcMatchSelectedIds.size} / 共 ${total} 条（列表仍显示全部）`);
+    const nullHint =
+      nullN > 0 ? ` · ${nullN} 条 null 不参与阈值(可手动勾选)` : "";
+    toast(
+      `已应用阈值 ≥ ${thr}：选中 ${dcMatchSelectedIds.size} / 有分 ${scoredN}（共 ${total}）${nullHint}`
+    );
     flashButton(document.getElementById("btn-dc-apply-score"), "ok", 500);
   }
 }
@@ -3509,7 +4251,10 @@ function renderDcTablePage() {
     return;
   }
   const cols = ["id", "text"];
-  if (pageRows.some((r) => r.score != null)) cols.splice(1, 0, "score");
+  // 含 score 字段（含 null）时显示列；null 表示模型无结果
+  if (pageRows.some((r) => "score" in r || r.llm || r.score != null)) {
+    cols.splice(1, 0, "score");
+  }
   if (pageRows.some((r) => r.matched)) cols.push("matched");
   if (pageRows.some((r) => r.vs_current != null || r.status != null)) {
     cols.push("vs_current");
@@ -3543,13 +4288,22 @@ function renderDcTablePage() {
       } else if (dcResultState.selectedMark) {
         rowClass = "dc-row-selected";
       }
-      return `<tr class="${rowClass}" data-id="${escapeHtml(rid)}" title="${
-        selectable ? "点击切换勾选（深色=删除，浅色=保留）" : ""
-      }">${cols
+      const noScore = selectable && "score" in r && !dcHasNumericScore(r);
+      const title = selectable
+        ? noScore
+          ? "score=null（3 轮仍无模型结果）：仅支持手动勾选/取消，不参与阈值与反选"
+          : "点击切换勾选（深色=删除，浅色=保留）"
+        : "";
+      return `<tr class="${rowClass}" data-id="${escapeHtml(rid)}" title="${escapeHtml(
+        title
+      )}">${cols
         .map((c) => {
           let v = r[c];
           if (c === "matched" && Array.isArray(v)) v = v.join(", ");
-          if (c === "score" && typeof v === "number") v = v.toFixed(4);
+          if (c === "score") {
+            if (v == null || v === "") v = "—";
+            else if (typeof v === "number") v = v.toFixed(4);
+          }
           const s = v == null ? "" : String(v);
           return `<td title="${escapeHtml(s)}">${escapeHtml(
             s.length > 120 ? s.slice(0, 120) + "…" : s
@@ -3563,9 +4317,9 @@ function renderDcTablePage() {
       tr.addEventListener("click", () => {
         const id = tr.getAttribute("data-id") || "";
         if (!id) return;
+        // score=null 也只走手动勾选/取消
         if (dcMatchSelectedIds.has(id)) dcMatchSelectedIds.delete(id);
         else dcMatchSelectedIds.add(id);
-        // 只更新当前行样式与计数，避免整表闪烁
         const on = dcMatchSelectedIds.has(id);
         tr.classList.toggle("dc-row-on", on);
         tr.classList.toggle("dc-row-off", !on);
@@ -3638,7 +4392,13 @@ function updateDcSelectedLabel() {
   if (pickBtn) pickBtn.textContent = dcCurrentId ? "更换" : "选择数据集";
 }
 
-function openDcDatasetModal() {
+/** 数据集选择弹层用途：null=清洗；drw/adv=数据生成模块 */
+let dgenPickTarget = null;
+let dgenRewriteDsId = null;
+let dgenAdvDsId = null;
+
+function openDcDatasetModal(pickTarget = null) {
+  dgenPickTarget = pickTarget || null;
   const modal = document.getElementById("dc-ds-modal");
   if (!modal) return;
   modal.hidden = false;
@@ -3649,6 +4409,7 @@ function openDcDatasetModal() {
 function closeDcDatasetModal() {
   const modal = document.getElementById("dc-ds-modal");
   if (modal) modal.hidden = true;
+  dgenPickTarget = null;
 }
 
 function renderDcDatasetList() {
@@ -3683,7 +4444,20 @@ function renderDcDatasetList() {
     .join("");
   listEl.querySelectorAll(".ds-item[data-id]").forEach((el) => {
     el.addEventListener("click", () => {
-      selectDcDataset(+el.dataset.id)
+      const id = +el.dataset.id;
+      if (dgenPickTarget === "drw") {
+        dgenRewriteDsId = id;
+        updateDgenDsLabel("drw");
+        closeDcDatasetModal();
+        return;
+      }
+      if (dgenPickTarget === "adv") {
+        dgenAdvDsId = id;
+        updateDgenDsLabel("adv");
+        closeDcDatasetModal();
+        return;
+      }
+      selectDcDataset(id)
         .then(() => closeDcDatasetModal())
         .catch((e) => toast(e.message, true));
     });
@@ -4277,9 +5051,8 @@ async function previewDcMatch() {
 }
 
 /**
- * 对「当前结果列表」的勾选取反（本地瞬间完成，不请求后端、不重跑条件）。
- * 例：阈值选中 score≥0.6 的 4 条 → 反选 = 选中其余（通常即 score&lt;0.6）。
- * 再点一次再取反，恢复上一批勾选。
+ * 对当前结果列表勾选取反（本地，不重跑匹配）。
+ * 仅翻转有数值 score 的行；score=null 永不参与反选（可手动勾选）。
  */
 function invertDcSelection() {
   if (
@@ -4294,12 +5067,28 @@ function invertDcSelection() {
     toast("当前没有可反选的结果", true);
     return;
   }
-  const allIds = hits
-    .map((r) => (r.id != null ? String(r.id) : ""))
-    .filter(Boolean);
-  const next = new Set();
-  for (const id of allIds) {
-    if (!dcMatchSelectedIds.has(id)) next.add(id);
+  const next = new Set(dcMatchSelectedIds);
+  let flipped = 0;
+  let skippedNull = 0;
+  for (const r of hits) {
+    const id = r.id != null ? String(r.id) : "";
+    if (!id) continue;
+    if (!dcHasNumericScore(r)) {
+      skippedNull += 1;
+      continue;
+    }
+    flipped += 1;
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+  }
+  if (flipped === 0) {
+    toast(
+      skippedNull > 0
+        ? "score=null 不参与反选，请手动勾选；或对有分结果应用阈值后再反选"
+        : "当前没有可反选的结果",
+      true
+    );
+    return;
   }
   dcMatchSelectedIds = next;
   dcInvertApplied = !dcInvertApplied;
@@ -4318,7 +5107,11 @@ function invertDcSelection() {
         ? `（相对已应用阈值≥${thr} 的补集）`
         : ""
       : "";
-  toast(`反选完成：选中 ${dcMatchSelectedIds.size} / ${allIds.length}${thrHint}`);
+  const nullHint =
+    skippedNull > 0 ? ` · null ${skippedNull} 条不参与` : "";
+  toast(
+    `反选完成：选中 ${dcMatchSelectedIds.size} · 翻转有分 ${flipped}${nullHint}${thrHint}`
+  );
   flashButton(document.getElementById("btn-dc-invert"), "ok", 500);
 }
 
@@ -6494,6 +7287,331 @@ document.getElementById("btn-save-template")?.addEventListener("click", async ()
   } catch (e) {
     toast(e.message, true);
   }
+});
+
+// ========== 数据生成：改写 / 条件生成 / 对抗 ==========
+
+function escapeHtmlDgen(s) {
+  return escapeHtml(s == null ? "" : String(s));
+}
+
+function updateDgenDsLabel(which) {
+  const id = which === "adv" ? dgenAdvDsId : dgenRewriteDsId;
+  const nameEl = document.getElementById(
+    which === "adv" ? "adv-ds-selected-name" : "drw-ds-selected-name"
+  );
+  if (!nameEl) return;
+  const d = (dcDatasetCache || []).find((x) => x.id === id);
+  if (d) {
+    nameEl.textContent = d.name || `数据集 #${d.id}`;
+    nameEl.classList.remove("is-empty");
+    nameEl.title = `#${d.id} · ${d.row_count || 0} 条`;
+  } else if (id) {
+    nameEl.textContent = `数据集 #${id}`;
+    nameEl.classList.remove("is-empty");
+  } else {
+    nameEl.textContent = "未选择数据集";
+    nameEl.classList.add("is-empty");
+  }
+}
+
+function dgenSetScope(prefix, scope) {
+  const textsWrap = document.getElementById(`${prefix}-texts-wrap`);
+  const dsWrap = document.getElementById(`${prefix}-ds-wrap`);
+  if (textsWrap) textsWrap.hidden = scope !== "texts";
+  if (dsWrap) dsWrap.hidden = scope !== "dataset";
+}
+
+function dgenRenderIoTable(headId, bodyId, countId, items, kind) {
+  const head = document.getElementById(headId);
+  const body = document.getElementById(bodyId);
+  const countEl = document.getElementById(countId);
+  if (!head || !body) return;
+  const rows = items || [];
+  if (countEl) countEl.textContent = rows.length ? `共 ${rows.length} 条` : "";
+  if (!rows.length) {
+    head.innerHTML = "";
+    body.innerHTML = `<tr><td class="hint">暂无结果</td></tr>`;
+    return;
+  }
+  if (kind === "generate") {
+    head.innerHTML = `<tr><th>#</th><th>text</th></tr>`;
+    body.innerHTML = rows
+      .map(
+        (r, i) =>
+          `<tr><td>${i + 1}</td><td title="${escapeHtmlDgen(r.text || "")}">${escapeHtmlDgen(
+            r.text || ""
+          )}</td></tr>`
+      )
+      .join("");
+    return;
+  }
+  // rewrite / adversarial
+  head.innerHTML = `<tr><th>#</th><th>id</th><th>原文</th><th>结果</th><th>状态</th></tr>`;
+  body.innerHTML = rows
+    .map((r, i) => {
+      const ok = r.ok !== false;
+      const st = ok ? "ok" : escapeHtmlDgen(r.error || "失败");
+      return `<tr>
+        <td>${i + 1}</td>
+        <td>${escapeHtmlDgen(r.id != null ? r.id : "—")}</td>
+        <td title="${escapeHtmlDgen(r.source || "")}">${escapeHtmlDgen(
+          (r.source || "").slice(0, 120)
+        )}</td>
+        <td title="${escapeHtmlDgen(r.result || "")}">${escapeHtmlDgen(
+          (r.result || "").slice(0, 120)
+        )}</td>
+        <td>${st}</td>
+      </tr>`;
+    })
+    .join("");
+}
+
+function dgenSplitLines(taId) {
+  const raw = document.getElementById(taId)?.value || "";
+  return raw
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+async function ensureDgenDatasetCache() {
+  if (dcDatasetCache && dcDatasetCache.length) return;
+  try {
+    dcDatasetCache = (await api("/datasets")) || [];
+  } catch (e) {
+    dcDatasetCache = [];
+    throw e;
+  }
+}
+
+async function initDataGenPage(viewName) {
+  await ensureDgenDatasetCache().catch(() => {});
+  if (viewName === "data-rewrite") {
+    const scope =
+      document.querySelector('input[name="drw-scope"]:checked')?.value || "texts";
+    dgenSetScope("drw", scope);
+    updateDgenDsLabel("drw");
+  } else if (viewName === "data-adversarial") {
+    const scope =
+      document.querySelector('input[name="adv-scope"]:checked')?.value || "texts";
+    dgenSetScope("adv", scope);
+    updateDgenDsLabel("adv");
+  } else if (viewName === "data-generate") {
+    const m = document.getElementById("dgn-method")?.value || "llm_prompt";
+    const wrap = document.getElementById("dgn-examples-wrap");
+    if (wrap) wrap.hidden = m !== "llm_fewshot";
+  }
+}
+
+async function runDataRewrite() {
+  const method = document.getElementById("drw-method")?.value || "llm_paraphrase";
+  const scope =
+    document.querySelector('input[name="drw-scope"]:checked')?.value || "texts";
+  const btn = document.getElementById("btn-drw-run");
+  const status = document.getElementById("drw-status");
+  if (btn) {
+    btn.disabled = true;
+    btn.dataset._label = btn.textContent || "开始改写";
+    btn.textContent = "改写中…";
+  }
+  if (status) {
+    status.hidden = false;
+    status.textContent = "处理中…";
+  }
+  try {
+    let body;
+    if (scope === "dataset") {
+      if (!dgenRewriteDsId) throw new Error("请先选择数据集");
+      const limit = +(document.getElementById("drw-limit")?.value || 50) || 50;
+      body = { method, dataset_id: dgenRewriteDsId, limit };
+    } else {
+      const texts = dgenSplitLines("drw-texts");
+      if (!texts.length) throw new Error("请输入至少一行原文");
+      body = { method, texts };
+    }
+    const res = await api("/data-gen/rewrite", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    dgenRenderIoTable("drw-head", "drw-body", "drw-result-count", res.items || [], "io");
+    const trunc = res.truncated ? "（已截断）" : "";
+    toast(`改写完成 ${res.processed || 0} 条${trunc}`);
+    if (status) {
+      status.hidden = true;
+      status.textContent = "";
+    }
+    flashButton(btn, "ok", 700);
+  } catch (e) {
+    toast(e.message || String(e), true);
+    if (status) {
+      status.hidden = false;
+      status.textContent = "失败";
+    }
+    flashButton(btn, "err", 700);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = btn.dataset._label || "开始改写";
+    }
+  }
+}
+
+async function runDataGenerate() {
+  const method = document.getElementById("dgn-method")?.value || "llm_prompt";
+  const prompt = (document.getElementById("dgn-prompt")?.value || "").trim();
+  const count = +(document.getElementById("dgn-count")?.value || 5) || 5;
+  const examples = dgenSplitLines("dgn-examples");
+  const btn = document.getElementById("btn-dgn-run");
+  const status = document.getElementById("dgn-status");
+  if (btn) {
+    btn.disabled = true;
+    btn.dataset._label = btn.textContent || "开始生成";
+    btn.textContent = "生成中…";
+  }
+  if (status) {
+    status.hidden = false;
+    status.textContent = "生成中…";
+  }
+  try {
+    if (!prompt) throw new Error("请填写生成提示词");
+    const body = { method, prompt, count };
+    if (method === "llm_fewshot") body.examples = examples;
+    const res = await api("/data-gen/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    dgenRenderIoTable(
+      "dgn-head",
+      "dgn-body",
+      "dgn-result-count",
+      res.items || [],
+      "generate"
+    );
+    toast(`已生成 ${res.processed || 0} 条`);
+    if (status) {
+      status.hidden = true;
+      status.textContent = "";
+    }
+    flashButton(btn, "ok", 700);
+  } catch (e) {
+    toast(e.message || String(e), true);
+    if (status) {
+      status.hidden = false;
+      status.textContent = "失败";
+    }
+    flashButton(btn, "err", 700);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = btn.dataset._label || "开始生成";
+    }
+  }
+}
+
+async function runDataAdversarial() {
+  const method = document.getElementById("adv-method")?.value || "space_insert";
+  const scope =
+    document.querySelector('input[name="adv-scope"]:checked')?.value || "texts";
+  const btn = document.getElementById("btn-adv-run");
+  const status = document.getElementById("adv-status");
+  if (btn) {
+    btn.disabled = true;
+    btn.dataset._label = btn.textContent || "生成对抗样本";
+    btn.textContent = "生成中…";
+  }
+  if (status) {
+    status.hidden = false;
+    status.textContent = "处理中…";
+  }
+  try {
+    let body;
+    if (scope === "dataset") {
+      if (!dgenAdvDsId) throw new Error("请先选择数据集");
+      const limit = +(document.getElementById("adv-limit")?.value || 50) || 50;
+      body = { method, dataset_id: dgenAdvDsId, limit };
+    } else {
+      const texts = dgenSplitLines("adv-texts");
+      if (!texts.length) throw new Error("请输入至少一行原文");
+      body = { method, texts };
+    }
+    const res = await api("/data-gen/adversarial", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    dgenRenderIoTable("adv-head", "adv-body", "adv-result-count", res.items || [], "io");
+    const trunc = res.truncated ? "（已截断）" : "";
+    toast(`对抗样本完成 ${res.processed || 0} 条${trunc}`);
+    if (status) {
+      status.hidden = true;
+      status.textContent = "";
+    }
+    flashButton(btn, "ok", 700);
+  } catch (e) {
+    toast(e.message || String(e), true);
+    if (status) {
+      status.hidden = false;
+      status.textContent = "失败";
+    }
+    flashButton(btn, "err", 700);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = btn.dataset._label || "生成对抗样本";
+    }
+  }
+}
+
+// 数据改写
+document.querySelectorAll('input[name="drw-scope"]').forEach((el) => {
+  el.addEventListener("change", () => {
+    dgenSetScope("drw", el.value);
+  });
+});
+document.getElementById("btn-drw-pick-ds")?.addEventListener("click", () => {
+  ensureDgenDatasetCache()
+    .then(() => openDcDatasetModal("drw"))
+    .catch((e) => toast(e.message, true));
+});
+document.getElementById("drw-ds-selected")?.addEventListener("click", () => {
+  ensureDgenDatasetCache()
+    .then(() => openDcDatasetModal("drw"))
+    .catch((e) => toast(e.message, true));
+});
+document.getElementById("btn-drw-run")?.addEventListener("click", () => {
+  runDataRewrite().catch((e) => toast(e.message, true));
+});
+
+// 数据生成
+document.getElementById("dgn-method")?.addEventListener("change", (e) => {
+  const wrap = document.getElementById("dgn-examples-wrap");
+  if (wrap) wrap.hidden = e.target.value !== "llm_fewshot";
+});
+document.getElementById("btn-dgn-run")?.addEventListener("click", () => {
+  runDataGenerate().catch((e) => toast(e.message, true));
+});
+
+// 对抗生成
+document.querySelectorAll('input[name="adv-scope"]').forEach((el) => {
+  el.addEventListener("change", () => {
+    dgenSetScope("adv", el.value);
+  });
+});
+document.getElementById("btn-adv-pick-ds")?.addEventListener("click", () => {
+  ensureDgenDatasetCache()
+    .then(() => openDcDatasetModal("adv"))
+    .catch((e) => toast(e.message, true));
+});
+document.getElementById("adv-ds-selected")?.addEventListener("click", () => {
+  ensureDgenDatasetCache()
+    .then(() => openDcDatasetModal("adv"))
+    .catch((e) => toast(e.message, true));
+});
+document.getElementById("btn-adv-run")?.addEventListener("click", () => {
+  runDataAdversarial().catch((e) => toast(e.message, true));
 });
 
 // boot

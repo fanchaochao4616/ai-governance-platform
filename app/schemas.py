@@ -14,7 +14,9 @@ JOB_TYPES = (
     "prompt_debug",  # Prompt 调试
     "data_clean",  # 数据清洗
     "data_search",  # 数据库检索
-    "data_generate",  # 数据生成
+    "data_generate",  # 数据生成（条件生成）
+    "data_rewrite",  # 数据改写
+    "data_adversarial",  # 对抗生成
     "llm_mine",  # 大模型挖掘
 )
 
@@ -25,7 +27,10 @@ class JobCreate(BaseModel):
     name: str
     job_type: str = Field(
         default="annotation",
-        description="annotation | prompt_debug | data_clean | data_search | data_generate | llm_mine",
+        description=(
+            "annotation | prompt_debug | data_clean | data_search | "
+            "data_generate | data_rewrite | data_adversarial | llm_mine"
+        ),
     )
     policy_rules: str = Field(
         default="",
@@ -49,6 +54,9 @@ class JobCreate(BaseModel):
     # 不再要求用户配置；0 表示不限制（见 budget.py）
     token_budget: int | None = Field(default=None, description="可选；默认不限制")
     template_id: int | None = None
+    # 数据模态（目前仅 text）与本次要标注的标签列表（other 表示其他）
+    modality: str = Field(default="text", description="数据模态，目前仅支持 text")
+    labels: list[str] | None = Field(default=None, description="要标注的标签列表")
     # 已废弃：请写入 policy_rules。若仍传入则优先于 policy_rules 作为 Prompt v1 文案
     initial_prompt: str | None = Field(
         default=None,
@@ -65,6 +73,8 @@ class JobOut(BaseModel):
     id: int
     name: str
     job_type: str = "annotation"
+    modality: str = "text"
+    labels: list[str] | None = None
     status: str
     label_schema: dict[str, Any]
     policy_rules: str

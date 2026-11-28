@@ -190,6 +190,30 @@ def _bg_pipeline(job_id: int) -> None:
         db.close()
 
 
+from pydantic import BaseModel as _BM
+
+
+class _JobLabelsBody(_BM):
+    modality: str = "text"
+    labels: list[str] = []
+
+
+@router.put("/jobs/{job_id}/labels")
+def set_job_labels(
+    job_id: int, body: _JobLabelsBody, db: Session = Depends(get_db)
+) -> dict:
+    """保存本次标注的模态与标签；每个标签标注时各用该标签激活的提示词独立打分。"""
+    job = job_service.get_job(db, job_id)
+    if not job:
+        raise HTTPException(404, "job not found")
+    if (body.modality or "text").strip().lower() != "text":
+        raise HTTPException(400, "数据标注目前仅支持文本模态，其他模态暂未实现")
+    job.modality = "text"
+    job.labels = [x.strip() for x in body.labels if x.strip()] or None
+    db.commit()
+    return {"ok": True, "modality": job.modality, "labels": job.labels or []}
+
+
 @router.post("/jobs/{job_id}/start-annotation")
 def start_annotation(
     job_id: int,
@@ -419,6 +443,31 @@ def set_decision_threshold(
         return apply_decision_threshold(
             db, job, body.threshold, round_no=body.round_no
         )
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+class _LabelThresholdBody(_BM):
+    default: float = 0.5
+    thresholds: dict[str, float] = {}
+
+
+@router.post("/jobs/{job_id}/label-thresholds")
+def set_label_thresholds(
+    job_id: int, body: _LabelThresholdBody, db: Session = Depends(get_db)
+) -> dict:
+    """多标签批量设置阈值：default 为所有标签的默认阈值，thresholds 为个别标签覆盖值。"""
+    job = job_service.get_job(db, job_id)
+    if not job:
+        raise HTTPException(404, "job not found")
+    if not job.labels:
+        raise HTTPException(400, "该任务未选择标签，请使用单一阈值接口")
+    if not (job.current_round_no and job.current_round_no > 0):
+        raise HTTPException(400, "请先完成至少一轮标注再设置阈值")
+    from app.services.annotation_service import apply_label_thresholds
+
+    try:
+        return apply_label_thresholds(db, job, body.thresholds, body.default)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
 

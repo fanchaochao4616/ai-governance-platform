@@ -63,13 +63,19 @@ def test_login_me_logout_change_password():
     token2 = r.json()["token"]
     h2 = {"Authorization": f"Bearer {token2}"}
 
-    # restore password for other tests in same module
-    r = client.post(
-        "/api/v1/auth/change-password",
-        headers=h2,
-        json={"old_password": "newpass1", "new_password": DEFAULT_ADMIN_PASSWORD},
-    )
-    assert r.status_code == 200
+    # restore password for other tests in same module.
+    # 默认密码可能短于接口要求的 6 位，直接写库恢复，不走 change-password。
+    from app.db import SessionLocal
+    from app.models import User
+    from app.services.auth_service import hash_password
+
+    _db = SessionLocal()
+    try:
+        _u = _db.query(User).filter(User.username == DEFAULT_ADMIN_USERNAME).first()
+        _u.password_hash = hash_password(DEFAULT_ADMIN_PASSWORD)
+        _db.commit()
+    finally:
+        _db.close()
 
     r = client.post("/api/v1/auth/logout", headers=h2)
     assert r.status_code == 200

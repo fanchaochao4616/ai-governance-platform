@@ -166,6 +166,66 @@ Gold 优化 → 全量标注（live-progress KPI）
 
 ---
 
+## 8.1 数据区（训练集 / 测试集 / 临时区）
+
+数据集仍是「SQL 元数据 + 文件包」：`managed_datasets` 只存目录信息，样本在 `data/datasets/{id}/`。新增 `zone` 字段区分三个数据区：
+
+| zone | 含义 | 持久化 | 向量索引 | 过期 |
+|------|------|--------|----------|------|
+| `train` | 训练集 | 是 | 上传时建 | 无 |
+| `test` | 测试集 | 是 | 上传时建 | 无 |
+| `temp` | 临时区（标注结果等一次性文件） | 否 | 不建 | `TEMP_TTL_HOURS`（默认 24h） |
+
+`managed_datasets` 新增列：
+
+- `zone`：数据区，默认 `train`
+- `purpose`：`bert_cls` / `llm_sft` / `eval` / `scratch`
+- `source`：`upload` / `clean_export` / `annotation_export` / `generate`
+- `parent_dataset_id`：血缘（由哪个数据集派生）
+- `label_column`：监督标签列（如 0/1 风控标签）
+- `content_hash`：按 (id, text) 序列计算的整体哈希，**同一数据区内**上传去重；可用 `allow_duplicate` 绕过
+- `expires_at`：仅 temp 区有值
+
+接口：
+
+- `POST /api/v1/datasets`：新增表单字段 `zone` / `purpose` / `label_column` / `allow_duplicate`
+- `GET /api/v1/datasets?zone=`：按数据区过滤；列表时顺带清理已过期临时数据
+- `GET /api/v1/datasets/zones`：各区数据集数与样本数
+- `POST /api/v1/datasets/{id}/promote`：临时区转入 train / test
+- `POST /api/v1/datasets/cleanup-temp`：手动清理过期临时数据
+
+服务启动时也会清理一次过期临时数据。
+
+## 8.2 两层固定列数据表（train / test × recent / stable）
+
+与 `managed_datasets` 并行的一套表，面向 BERT / 大模型训练，由 `app/services/tier_store.py` 和 `app/api/routes_tables.py` 实现。
+
+| 表 | 含义 |
+|----|------|
+| `train_recent` / `test_recent` | 近期层：用户近期上传，可频繁修改替换 |
+| `train_stable` / `test_stable` | 稳定层：效果稳定后的数据 |
+| `train_all` / `test_all` | 合并视图（recent UNION ALL stable，多一列 `tier`），训练时读取 |
+
+固定列（四张表结构一致）：`index`（INTEGER 主键自增，上传时忽略输入值）、`requestid`（缺省 `default`）、`text`*、`label`*、`cn_label`（缺省 `default`）、`tag`*；带 * 为必填，缺失的行被拒绝并返回行号与原因。
+
+向量与检索：
+
+- 上传后向量化在后台执行（TF-IDF 与 BGE 各自独立），请求立即返回；向量按表存放于 `data/vectors/{表名}/{tfidf|model}/`，状态记在 `status.json`
+- 向量检索对两层分别加载索引后合并排序；空表或索引未建的层会被跳过并在返回里带 `skipped_tiers` / `pending_tiers`
+- TF-IDF 词表每层独立，两层分数不完全可比（固有限制）
+- 关键词检索：关键词经 `data/synonyms.json`（可编辑）展开同义词后，用 `REGEXP` 命中任一词
+- SQL 检索：先选表并调用 `/tables/sql/connect`，再调用 `/tables/sql/query`；只允许单条 SELECT，只读连接 + authorizer，注册 Python `REGEXP` 函数，最多 2000 行、10 秒超时；SQL 只能引用已连接的表
+- 检索方式由库自动判断模态（`/tables/{split}/modality`），目前均为文本；BERT 筛选、本地大模型筛选暂未实现
+
+数据上传暂存区与入库：
+
+- 独立的「数据上传」页（`/api/v1/uploads`）只把文件放进磁盘暂存区 `data/uploads/staging/`，不写数据库，24 小时后自动清理（启动时与列表时都会清理）；上传时只解析一次，返回列、行数、预览和缺失的必填列。
+- 数据表库不再直接上传文件，而是选择暂存文件入库：`POST /tables/{split}/{tier}/import-staged`。入库后暂存文件保留，由用户手动删除或等待过期，便于重试。
+- 切分比例：入训练集时可设 `test_ratio`（0 到 0.9，带 `seed` 可复现），随机抽出的部分只写入**同层**测试表（近期层只进 `test_recent`，稳定层只进 `test_stable`）；入测试集时不允许再切分。
+- 向量索引行数上限：单表超过 `TIER_INDEX_MAX_ROWS`（默认 200000）时，不再构建 TF-IDF 与 BGE，状态记为 `skipped`，向量检索会返回明确原因，SQL 检索不受影响。原因：TF-IDF 稠密矩阵为「行数 × 词表维度」，百万级行数会占用数十 GB 内存。
+
+接口：`GET /tables`、`POST /tables/{split}/{tier}/import-staged`、`GET /tables/{split}/{tier}/rows`、`POST /tables/{split}/recent/promote`、`POST /tables/{split}/search`、`GET /tables/{split}/modality`、`POST /tables/sql/connect`、`POST /tables/sql/query`。
+
 ## 9. 目录地图
 
 ```text

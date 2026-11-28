@@ -60,7 +60,7 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 | 字段 | 默认值 |
 |------|--------|
 | 用户名 | `admin` |
-| 密码 | `admin123` |
+| 密码 | `admin` |
 
 可在 `.env` 用 `DEFAULT_ADMIN_USERNAME` / `DEFAULT_ADMIN_PASSWORD` 覆盖。  
 顶栏用户信息支持 **修改密码**、**退出登录**。
@@ -83,7 +83,7 @@ API 文档：http://127.0.0.1:8000/docs
 
 ### A. 数据标注 Job
 
-1. **登录**（默认 `admin` / `admin123`）
+1. **登录**（默认 `admin` / `admin`）
 2. **新建 Job**：填写风控细则（= 初始 Prompt 种子）；可选绑定模板
 3. 进入 Job 详情 → 右侧 **上传 Dataset + Gold**（label 仅 **0 / 1**）
 4. **确认开始数据标注** → Gold 优化 + 全量标注

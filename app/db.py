@@ -97,6 +97,14 @@ def init_db() -> None:
                             "WHERE job_type IS NULL OR job_type = ''"
                         )
                     )
+        # Job 增加数据模态与标注标签列表
+        if "jobs" in insp.get_table_names():
+            jc2 = {c["name"] for c in insp.get_columns("jobs")}
+            with engine.begin() as conn:
+                if "modality" not in jc2:
+                    conn.execute(text("ALTER TABLE jobs ADD COLUMN modality VARCHAR(32) DEFAULT 'text'"))
+                if "labels" not in jc2:
+                    conn.execute(text("ALTER TABLE jobs ADD COLUMN labels JSON"))
         # 数据集管理：元数据列迁移（样本在文件包，不靠 SQL 行）
         if "managed_datasets" in insp.get_table_names():
             mdcols = {c["name"] for c in insp.get_columns("managed_datasets")}
@@ -147,6 +155,37 @@ def init_db() -> None:
                 alters.append(
                     "ALTER TABLE managed_datasets "
                     "ADD COLUMN vector_count INTEGER DEFAULT 0"
+                )
+            if "zone" not in mdcols:
+                alters.append(
+                    "ALTER TABLE managed_datasets "
+                    "ADD COLUMN zone VARCHAR(16) DEFAULT 'train'"
+                )
+            if "purpose" not in mdcols:
+                alters.append(
+                    "ALTER TABLE managed_datasets ADD COLUMN purpose VARCHAR(32)"
+                )
+            if "source" not in mdcols:
+                alters.append(
+                    "ALTER TABLE managed_datasets "
+                    "ADD COLUMN source VARCHAR(32) DEFAULT 'upload'"
+                )
+            if "parent_dataset_id" not in mdcols:
+                alters.append(
+                    "ALTER TABLE managed_datasets "
+                    "ADD COLUMN parent_dataset_id INTEGER"
+                )
+            if "label_column" not in mdcols:
+                alters.append(
+                    "ALTER TABLE managed_datasets ADD COLUMN label_column VARCHAR(128)"
+                )
+            if "content_hash" not in mdcols:
+                alters.append(
+                    "ALTER TABLE managed_datasets ADD COLUMN content_hash VARCHAR(64)"
+                )
+            if "expires_at" not in mdcols:
+                alters.append(
+                    "ALTER TABLE managed_datasets ADD COLUMN expires_at DATETIME"
                 )
             if alters:
                 with engine.begin() as conn:

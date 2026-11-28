@@ -321,35 +321,67 @@ def _match_regex(
     return hits
 
 
-# 大模型清洗：合并为单条 user 提示（不传 system；改格式需同步 _parse_llm_items）
+# 大模型清洗：单条 user 提示；每批 ≤5 条，id 映射为 1..N 再映回（批大小可不足）
 _LLM_CLEAN_PROMPT = """你是严格的文本条件相关性判定器。
 
 【唯一任务】
-对照「下方的本次筛选条件」，判断每条候选样本文本和条件的相关性。按输入顺序，输出所有样本的id及对应的相关性分数。
+对照「下方的本次筛选条件」，判断每条候选样本文本和条件的相关性。按输入顺序，输出所有样本的 id 及对应的相关性分数。
 禁止解释、禁止 markdown、禁止输出样本文本、禁止输出条件以外的任何结论。
 
 【本次筛选条件】
 {instruction}
 
-【候选样本】每行格式 id<TAB>text：
+【候选样本】每行格式：id<TAB>text（id 为本批顺序编号）：
 {candidates}
 
-【输出】#按JSON格式输出，不要解释，score值越高，相关性越高。
-{{"items":[{{"id":"样本id","score":0.0到1.0}}]}}
+【输出】只输出合法 JSON，不要解释；score 越高相关性越高：
+{{"items":[{{"id":"1","score":0.0到1.0}},{{"id":"2","score":0.0到1.0}}]}}
 
 【硬性约束】
-1. id必须是候选列表中的原始id字符串
-2. 必须覆盖候选列表中的每一个id，低相关也要输出（score可接近0），禁止只输出高相关样本
-3. 禁止items以外的顶层字段
-4. 必须是合法JSON格式
+1. items 中的 id 必须是候选列表中出现过的 id，禁止编造
+2. 必须覆盖候选列表中的每一个 id，低相关也要输出（score 可接近 0）
+3. 禁止 items 以外的顶层字段
+4. 必须是合法 JSON，禁止 markdown
 """
 
 
+def _extract_balanced(text: str, open_ch: str, close_ch: str) -> str | None:
+    """提取从第一个 open_ch 起的括号平衡子串。"""
+    start = text.find(open_ch)
+    if start < 0:
+        return None
+    depth = 0
+    in_str = False
+    esc = False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+            continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return text[start : i + 1]
+    return None
+
+
 def _parse_llm_items(raw: str) -> list[dict[str, Any]]:
-    """从模型输出解析 [{id, score}, ...]。兼容旧版仅 ids 数组。"""
+    """从模型输出解析 [{id, score}, ...]。兼容旧版仅 ids 数组与常见畸形 JSON。"""
     import json as _json
+    import logging as _logging
     import re as _re
 
+    log = _logging.getLogger(__name__)
     text = (raw or "").strip()
     if not text:
         return []
@@ -357,24 +389,43 @@ def _parse_llm_items(raw: str) -> list[dict[str, Any]]:
         text = _re.sub(r"^```(?:json)?\s*", "", text)
         text = _re.sub(r"\s*```$", "", text)
         text = text.strip()
-    data: Any
-    try:
-        data = _json.loads(text)
-    except _json.JSONDecodeError:
-        m = _re.search(r"\{[\s\S]*\}|\[[\s\S]*\]", text)
-        if not m:
-            return []
+
+    # 常见模型毛刺：对象未闭合却在数组后多写了 []，如 ...0.0}][]  →  ...0.0}]}
+    text = _re.sub(r"\]\s*\[\s*\]\s*$", "]}", text)
+    # 去掉对象结束后多余的 []
+    text = _re.sub(r"(\})\s*\[\s*\]\s*$", r"\1", text)
+
+    candidates: list[str] = [text]
+    bal_obj = _extract_balanced(text, "{", "}")
+    if bal_obj and bal_obj not in candidates:
+        candidates.append(bal_obj)
+    # 直接抓 items 数组
+    m_items = _re.search(r'"items"\s*:\s*\[', text)
+    if m_items:
+        arr = _extract_balanced(text[m_items.start() :], "[", "]")
+        # arr 含从 [ 开始；需要找到 [ 位置
+        br = text.find("[", m_items.start())
+        if br >= 0:
+            arr2 = _extract_balanced(text[br:], "[", "]")
+            if arr2:
+                candidates.append(arr2)
+
+    data: Any = None
+    for cand in candidates:
         try:
-            data = _json.loads(m.group(0))
+            data = _json.loads(cand)
+            break
         except _json.JSONDecodeError:
-            return []
+            continue
+    if data is None:
+        log.warning("LLM clean JSON 解析失败 raw=%r", (raw or "")[:500])
+        return []
 
     items_raw: list[Any] = []
     if isinstance(data, dict):
         if isinstance(data.get("items"), list):
             items_raw = data["items"]
         elif isinstance(data.get("ids"), list):
-            # 兼容旧格式 {"ids":[...]}
             items_raw = data["ids"]
         else:
             items_raw = data.get("id_list") or data.get("delete_ids") or []
@@ -402,16 +453,38 @@ def _parse_llm_items(raw: str) -> list[dict[str, Any]]:
     return out
 
 
+def _normalize_llm_local_id(raw: Any) -> str:
+    """模型输出的序号 id → 规范字符串 '1'..'n'。"""
+    local_id = str(raw).strip()
+    if local_id.endswith(".0") and local_id[:-2].isdigit():
+        local_id = local_id[:-2]
+    try:
+        if float(local_id) == int(float(local_id)):
+            local_id = str(int(float(local_id)))
+    except (TypeError, ValueError):
+        pass
+    return local_id
+
+
 def _match_llm(
     records: list[dict[str, Any]],
     *,
     instruction: str,
-    batch_size: int = 40,
+    batch_size: int = 5,
+    max_loops: int = 3,
 ) -> list[dict[str, Any]]:
     """本地 Annotator/Ollama（Qwen）对全部生效样本打分。
 
-    始终返回与 records 等长的结果：模型未返回的 id 记 score=0.0。
-    不做阈值过滤，阈值由前端「应用阈值」本地筛选。
+    流程（loop ≠ batch）::
+      pending = 全部样本
+      for loop in 1..max_loops(默认3):
+        将 pending 按 batch_size(≤5) 分批送入模型（id 映射为 1..n）
+        收齐本 loop 全部 batch 后：
+          已出分的 id 从 pending 移除
+          仍无分的 id 进入下一 loop
+      3 轮仍无分 → score=None
+
+    返回与 records 等长；score=None 仅支持前端手动勾选，不参与阈值/反选。
     """
     from config import ANNOTATOR_MODEL
     from llm_client import chat, get_annotator_client
@@ -422,55 +495,132 @@ def _match_llm(
     if not records:
         return []
 
+    import logging as _logging
+
+    log = _logging.getLogger(__name__)
     client = get_annotator_client()
     by_id = {str(r["_sid"]): r for r in records}
-    # 预填全量 0 分，保证无关样本也出现在结果列表里
-    best: dict[str, float] = {str(r["_sid"]): 0.0 for r in records}
-    bs = max(5, min(int(batch_size), 80))
+    # 有分才写入；None = 最终仍无结果
+    best: dict[str, float | None] = {str(r["_sid"]): None for r in records}
+    bs = max(1, min(int(batch_size or 5), 5))
+    loops = max(1, min(int(max_loops or 3), 3))
 
-    for start in range(0, len(records), bs):
-        chunk = records[start : start + bs]
-        lines = []
-        for r in chunk:
-            tid = str(r["_sid"])
-            text = str(r.get("text") or "").replace("\n", " ").strip()
-            if len(text) > 400:
-                text = text[:400] + "…"
-            lines.append(f"{tid}\t{text}")
-        # 合并为单条 user 提示，不传 system
-        prompt = _LLM_CLEAN_PROMPT.format(
-            instruction=inst,
-            candidates="\n".join(lines),
+    # 本 loop 待处理的真实 id 列表（保持稳定顺序）
+    pending: list[str] = [str(r["_sid"]) for r in records]
+    log.info(
+        "LLM clean start n=%s batch=%s max_loops=%s model=%s",
+        len(pending),
+        bs,
+        loops,
+        ANNOTATOR_MODEL,
+    )
+
+    for loop_i in range(1, loops + 1):
+        if not pending:
+            break
+        # 本 loop 内刚收到分数的 id（不立刻改 pending，等本 loop 全部 batch 结束）
+        scored_this_loop: set[str] = set()
+        n_batches = (len(pending) + bs - 1) // bs
+        log.info(
+            "LLM clean loop=%s/%s pending=%s batches=%s",
+            loop_i,
+            loops,
+            len(pending),
+            n_batches,
         )
-        try:
-            out = chat(
-                [{"role": "user", "content": prompt}],
-                model=ANNOTATOR_MODEL,
-                temperature=0.0,
-                client=client,
-            )
-        except Exception as e:  # noqa: BLE001
-            raise RuntimeError(
-                f"本地大模型调用失败（{ANNOTATOR_MODEL}）：{e}"
-            ) from e
-        for item in _parse_llm_items(out):
-            sid = item["id"]
-            sc = float(item["score"])
-            if sid not in by_id:
+
+        for start in range(0, len(pending), bs):
+            chunk_ids = pending[start : start + bs]
+            chunk = [by_id[sid] for sid in chunk_ids if sid in by_id]
+            if not chunk:
                 continue
-            if sc > best.get(sid, 0.0):
-                best[sid] = sc
-        # 模型漏掉的 id 保持预填 0.0
+            idx_to_sid: dict[str, str] = {}
+            lines: list[str] = []
+            for i, r in enumerate(chunk, start=1):
+                real_id = str(r["_sid"])
+                local_id = str(i)
+                idx_to_sid[local_id] = real_id
+                text = str(r.get("text") or "").replace("\n", " ").strip()
+                if len(text) > 400:
+                    text = text[:400] + "…"
+                lines.append(f"{local_id}\t{text}")
+            prompt = _LLM_CLEAN_PROMPT.format(
+                instruction=inst,
+                candidates="\n".join(lines),
+            )
+            try:
+                out = chat(
+                    [{"role": "user", "content": prompt}],
+                    model=ANNOTATOR_MODEL,
+                    temperature=0.0,
+                    client=client,
+                )
+            except Exception as e:  # noqa: BLE001
+                raise RuntimeError(
+                    f"本地大模型调用失败（{ANNOTATOR_MODEL}）：{e}"
+                ) from e
+            items = _parse_llm_items(out)
+            if len(items) < len(chunk):
+                log.warning(
+                    "LLM clean loop=%s batch_size=%s parsed=%s raw=%r",
+                    loop_i,
+                    len(chunk),
+                    len(items),
+                    (out or "")[:300],
+                )
+            for item in items:
+                local_id = _normalize_llm_local_id(item.get("id"))
+                real_id = idx_to_sid.get(local_id)
+                if real_id is None or real_id not in by_id:
+                    # 模型若误回真实 id，再尝试直接匹配本批
+                    cand = str(item.get("id") or "").strip()
+                    if cand in idx_to_sid.values():
+                        real_id = cand
+                    else:
+                        continue
+                try:
+                    sc = float(item["score"])
+                except (TypeError, ValueError, KeyError):
+                    continue
+                sc = max(0.0, min(1.0, sc))
+                prev = best.get(real_id)
+                if prev is None or sc > prev:
+                    best[real_id] = sc
+                scored_this_loop.add(real_id)
+
+        # 本 loop 全部 batch 结束后，未出分的进入下一 loop
+        before_n = len(pending)
+        pending = [sid for sid in pending if sid not in scored_this_loop]
+        log.info(
+            "LLM clean loop=%s done scored=%s still_pending=%s",
+            loop_i,
+            before_n - len(pending),
+            len(pending),
+        )
+        # 3 轮后仍在 pending 的保持 best[sid]=None
+
+    null_n = sum(1 for v in best.values() if v is None)
+    log.info(
+        "LLM clean finish scored=%s null=%s",
+        len(best) - null_n,
+        null_n,
+    )
+
+    def _sort_key(item: tuple[str, float | None]) -> tuple[int, float]:
+        _sid, sc = item
+        if sc is None:
+            return (1, 0.0)
+        return (0, -float(sc))
 
     hits: list[dict[str, Any]] = []
-    for sid, sc in sorted(best.items(), key=lambda x: -x[1]):
+    for sid, sc in sorted(best.items(), key=_sort_key):
         r = by_id[sid]
         hits.append(
             {
                 "id": sid,
                 "seq": r.get("_seq"),
                 "text": r.get("text"),
-                "score": float(sc),
+                "score": None if sc is None else float(sc),
                 "llm": True,
             }
         )

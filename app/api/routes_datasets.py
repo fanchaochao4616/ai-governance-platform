@@ -6,7 +6,16 @@ import shutil
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    UploadFile,
+)
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -14,7 +23,14 @@ from sqlalchemy.orm import Session
 from app.db import get_db
 from app.services import dataset_clean_ops as dclean
 from app.services import dataset_manage_service as dms
-from config import UPLOAD_DIR, ensure_data_dirs
+from app.services import dataset_table as dtable
+from config import (
+    DATASET_PURPOSES,
+    DATASET_ZONES,
+    TEMP_TTL_HOURS,
+    UPLOAD_DIR,
+    ensure_data_dirs,
+)
 
 router = APIRouter(prefix="/api/v1/datasets", tags=["datasets"])
 
@@ -52,9 +68,48 @@ class DatasetSearchBody(BaseModel):
     limit: int = Field(default=100, ge=1, le=500, description="关键词/正则最大条数")
 
 
+class DatasetPromoteBody(BaseModel):
+    zone: str = Field(description="目标数据区：train | test")
+    purpose: str | None = Field(default=None, description="用途（可选）")
+    build_vectors: bool = Field(default=True, description="转正后是否建向量索引")
+
+
 @router.get("/modalities")
 def modalities() -> dict:
     return {"modalities": dms.list_modality_options()}
+
+
+@router.get("/zones")
+def zones(db: Session = Depends(get_db)) -> dict:
+    """数据区说明与各区数据集数量 / 样本总数。"""
+    meta = {
+        "train": {"name": "训练集", "persistent": True, "vector_index": True},
+        "test": {"name": "测试集", "persistent": True, "vector_index": True},
+        "temp": {
+            "name": "临时区",
+            "persistent": False,
+            "vector_index": False,
+            "ttl_hours": TEMP_TTL_HOURS,
+        },
+    }
+    out = []
+    for z in DATASET_ZONES:
+        items = dms.list_datasets(db, zone=z)
+        out.append(
+            {
+                "zone": z,
+                **meta.get(z, {}),
+                "dataset_count": len(items),
+                "row_count": sum(int(x.row_count or 0) for x in items),
+            }
+        )
+    return {"zones": out, "purposes": list(DATASET_PURPOSES)}
+
+
+@router.post("/cleanup-temp")
+def cleanup_temp(db: Session = Depends(get_db)) -> dict:
+    """清理已过期的临时区数据集。"""
+    return {"ok": True, "deleted": dms.cleanup_expired_temp(db)}
 
 
 @router.post("/inspect-upload")
@@ -84,9 +139,14 @@ async def inspect_upload(file: UploadFile = File(...)) -> dict:
 def list_datasets(
     q: str | None = None,
     modality: str | None = None,
+    zone: str | None = None,
     db: Session = Depends(get_db),
 ) -> list[dict]:
-    items = dms.list_datasets(db, q=q, modality=modality)
+    try:
+        dms.cleanup_expired_temp(db)
+        items = dms.list_datasets(db, q=q, modality=modality, zone=zone)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
     return [dms.to_out(db, x) for x in items]
 
 
@@ -102,17 +162,45 @@ def get_dataset(
     return dms.to_out(db, ds, include_preview=preview)
 
 
+def _bg_build_vectors(dataset_id: int) -> None:
+    """后台建向量索引：自己开会话，请求结束后仍可用。"""
+    from app.db import SessionLocal
+
+    db = SessionLocal()
+    try:
+        ds = dms.get_dataset(db, dataset_id)
+        if ds is None:
+            return
+        ds.status = "indexing"
+        db.commit()
+        try:
+            dms.rebuild_vectors(db, ds)
+        except Exception:  # noqa: BLE001
+            pass  # rebuild_vectors 已把错误写入 error_message
+        db.refresh(ds)
+        if ds.status == "indexing":
+            ds.status = "ready"
+            db.commit()
+    finally:
+        db.close()
+
+
 @router.post("")
 async def create_dataset(
+    background_tasks: BackgroundTasks,
     name: str = Form(...),
     description: str = Form(default=""),
     modality: str = Form(default="text"),
     id_column: str = Form(default=""),
     text_column: str = Form(default=""),
+    zone: str = Form(default="train"),
+    purpose: str = Form(default=""),
+    label_column: str = Form(default=""),
+    allow_duplicate: bool = Form(default=False),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
 ) -> dict:
-    """创建训练文件包（JSONL/CSV）并自动建向量索引。"""
+    """上传 CSV/Excel → 按数据区落库：train/test 持久并建向量，temp 仅存文件带过期。"""
     ensure_data_dirs()
     if file is None or not (file.filename or "").strip():
         raise HTTPException(400, "请上传数据文件")
@@ -140,9 +228,16 @@ async def create_dataset(
             original_filename=original,
             id_column=id_column or None,
             text_column=text_column or None,
-            build_vectors=True,
+            build_vectors=False,
+            zone=zone,
+            purpose=purpose or None,
+            label_column=label_column or None,
+            allow_duplicate=allow_duplicate,
         )
+        if (ds.zone or "train") != "temp":
+            background_tasks.add_task(_bg_build_vectors, int(ds.id))
         out = dms.to_out(db, ds, include_preview=True)
+        out["indexing"] = (ds.zone or "train") != "temp"
         dropped = getattr(ds, "_dropped_empty_rows", 0) or 0
         if dropped:
             out["dropped_empty_rows"] = int(dropped)
@@ -184,6 +279,29 @@ def update_dataset(
         raise HTTPException(400, str(e)) from e
 
 
+@router.post("/{dataset_id}/promote")
+def promote_dataset(
+    dataset_id: int,
+    body: DatasetPromoteBody,
+    db: Session = Depends(get_db),
+) -> dict:
+    """临时区数据集转正为训练集 / 测试集。"""
+    ds = dms.get_dataset(db, dataset_id)
+    if not ds:
+        raise HTTPException(404, "dataset not found")
+    try:
+        ds = dms.promote_dataset(
+            db,
+            ds,
+            zone=body.zone,
+            purpose=body.purpose,
+            build_vectors=body.build_vectors,
+        )
+        return dms.to_out(db, ds, include_preview=False)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
 @router.delete("/{dataset_id}")
 def delete_dataset(dataset_id: int, db: Session = Depends(get_db)) -> dict:
     ds = dms.get_dataset(db, dataset_id)
@@ -208,6 +326,23 @@ def list_dataset_records(
         return dms.list_dataset_records(db, ds, limit=limit, offset=offset)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
+
+
+@router.get("/{dataset_id}/table")
+def dataset_table(
+    dataset_id: int,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+) -> dict:
+    """完整表格预览：全部列、完整内容，分页读取。"""
+    ds = dms.get_dataset(db, dataset_id)
+    if not ds:
+        raise HTTPException(404, "dataset not found")
+    try:
+        return dtable.table_page(ds, limit=limit, offset=offset)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(400, f"读取失败: {e}") from e
 
 
 @router.get("/{dataset_id}/download")

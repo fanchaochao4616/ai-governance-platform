@@ -17,6 +17,11 @@ EXPORT_DIR = DATA_DIR / "exports"
 DATASET_DIR = DATA_DIR / "datasets"
 # 兼容旧路径；新结构为 data/datasets/{id}/（JSONL 训练包）
 DATASET_RAW_DIR = DATASET_DIR / "raw"
+
+# 数据区：train 训练集 | test 测试集 | temp 临时区（带过期，不建向量索引）
+DATASET_ZONES = ("train", "test", "temp")
+DATASET_PURPOSES = ("bert_cls", "llm_sft", "eval", "scratch")
+TEMP_TTL_HOURS = int(os.getenv("TEMP_TTL_HOURS", "24"))
 DB_PATH = Path(os.getenv("DB_PATH", str(DATA_DIR / "app.db")))
 
 # 数据集语义向量检索（mode=vector）
@@ -95,7 +100,7 @@ DEFAULT_DECISION_THRESHOLD = float(os.getenv("DEFAULT_DECISION_THRESHOLD", "0.5"
 # Auth (SQLite users + sessions)
 AUTH_SESSION_DAYS = int(os.getenv("AUTH_SESSION_DAYS", "7"))
 DEFAULT_ADMIN_USERNAME = os.getenv("DEFAULT_ADMIN_USERNAME", "admin")
-DEFAULT_ADMIN_PASSWORD = os.getenv("DEFAULT_ADMIN_PASSWORD", "admin123")
+DEFAULT_ADMIN_PASSWORD = os.getenv("DEFAULT_ADMIN_PASSWORD", "admin")
 DEFAULT_ADMIN_DISPLAY_NAME = os.getenv("DEFAULT_ADMIN_DISPLAY_NAME", "管理员")
 
 

@@ -126,8 +126,36 @@ def run_labeling_batch(
         on_usage=_usage_cb(db, job),
     )
 
+    # 多标签：每个标签用自己激活的提示词独立打分，标签之间没有上下文关联
+    from app.services import label_prompt_service as lps
+
+    label_agents: dict[str, tuple[AnnotatorAgent, Any]] = {}
+    for lb in (job.labels or []):
+        lp = lps.active_prompt(db, getattr(job, "modality", None) or "text", lb)
+        if lp is None:
+            continue
+        label_agents[lb] = (
+            AnnotatorAgent(
+                job.label_schema or {},
+                "",
+                lp.prompt_text,
+                on_usage=_usage_cb(db, job),
+            ),
+            lp,
+        )
+
     def _work(rec_id: int, text: str) -> tuple[int, dict[str, Any] | Exception]:
         try:
+            if label_agents:
+                multi: dict[str, Any] = {}
+                for lb, (ag, lp_) in label_agents.items():
+                    try:
+                        multi[lb] = (ag.annotate(text), lp_)
+                    except Exception:  # noqa: BLE001
+                        continue
+                if not multi:
+                    raise RuntimeError("all labels failed")
+                return rec_id, {"_multi": multi}
             return rec_id, agent.annotate(text)
         except Exception as exc:  # noqa: BLE001
             return rec_id, exc
@@ -165,6 +193,35 @@ def run_labeling_batch(
             rounds = list(rec.rounds or [])
             # remove existing same round if re-run
             rounds = [r for r in rounds if int(r.get("round", -1)) != round_no]
+            if "_multi" in res:
+                per_label: dict[str, Any] = {}
+                for lb, (r_, lp_) in res["_multi"].items():
+                    per_label[lb] = {
+                        "confidence": r_["confidence"],
+                        "reasoning": r_.get("reasoning", ""),
+                        "label": r_.get("label"),
+                        "prompt_label": lp_.label,
+                        "prompt_version": lp_.version,
+                    }
+                top = max(per_label.items(), key=lambda kv: kv[1]["confidence"])
+                rounds.append(
+                    {
+                        "round": round_no,
+                        "label": top[1]["label"],
+                        "confidence": top[1]["confidence"],
+                        "reasoning": top[1]["reasoning"],
+                        "labels": per_label,
+                        "top_label": top[0],
+                        "prompt_version_id": prompt_version.id,
+                        "model": agent.model,
+                        "created_at": _utcnow_iso(),
+                    }
+                )
+                rec.rounds = rounds
+                rec.current_label = top[1]["label"]
+                rec.current_confidence = top[1]["confidence"]
+                success += 1
+                continue
             rounds.append(
                 {
                     "round": round_no,
@@ -403,6 +460,60 @@ def confidence_distribution(db: Session, job_id: int) -> dict[str, Any]:
             for i in range(10)
         ],
         "values_sample": confs[:500],
+    }
+
+
+def apply_label_thresholds(
+    db: Session,
+    job: Job,
+    thresholds: dict[str, float] | None = None,
+    default: float = 0.5,
+) -> dict[str, Any]:
+    """多标签阈值：每个标签可单独设置，未单独设置的标签共用 default（冷启动同一套设置）。"""
+    from app.services.abort_service import is_abort_requested
+
+    if job.status == JobStatus.ABORTED.value or is_abort_requested(job):
+        raise ValueError("任务已中止，无法应用阈值；请先点「重新标注」")
+    default_th = max(0.0, min(1.0, float(default)))
+    per: dict[str, float] = {}
+    for lb in job.labels or []:
+        v = (thresholds or {}).get(lb)
+        per[lb] = max(0.0, min(1.0, float(v))) if v is not None else default_th
+    schema = set_threshold_on_schema(job.label_schema, default_th)
+    schema["label_thresholds"] = per
+    schema["default_threshold"] = default_th
+    job.label_schema = schema
+    rn = int(job.current_round_no or 0)
+    records = db.query(AnnotationRecord).filter(AnnotationRecord.job_id == job.id).all()
+    counts: dict[str, dict[str, int]] = {lb: {"pos": 0, "neg": 0} for lb in per}
+    for rec in records:
+        new_rounds = []
+        for r in rec.rounds or []:
+            r = dict(r)
+            if int(r.get("round", -1)) == rn and isinstance(r.get("labels"), dict):
+                labs: dict[str, Any] = {}
+                for lb, info in r["labels"].items():
+                    info = dict(info)
+                    th = per.get(lb, default_th)
+                    d = derive_label(float(info.get("confidence") or 0.0), schema, threshold=th)
+                    info["label"] = d
+                    info["decision_threshold"] = th
+                    labs[lb] = info
+                    if lb in counts:
+                        counts[lb]["pos" if d == schema.get("positive_label") else "neg"] += 1
+                r["labels"] = labs
+                top = r.get("top_label")
+                if top in labs:
+                    r["label"] = labs[top]["label"]
+                    rec.current_label = r["label"]
+            new_rounds.append(r)
+        rec.rounds = new_rounds
+    db.commit()
+    return {
+        "ok": True,
+        "default_threshold": default_th,
+        "label_thresholds": per,
+        "counts": counts,
     }
 
 

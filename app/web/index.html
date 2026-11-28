@@ -6,7 +6,7 @@
   <title>内容风控标注平台 v0.5</title>
   <link rel="icon" href="/static/logo-shield.png" type="image/png" />
   <link rel="shortcut icon" href="/static/logo-shield.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=20260727r" />
+  <link rel="stylesheet" href="/static/styles.css?v=20260729k" />
   <script>
     /* 尽早应用主题，避免闪烁 */
     (function () {
@@ -22,15 +22,41 @@
 </head>
 <body>
   <!-- 登录遮罩 -->
-  <div id="login-overlay" class="login-overlay" hidden>
-    <form id="form-login" class="login-card card">
-      <h2>账号登录</h2>
-      <p class="hint">内部账号，数据保存在本地 SQLite</p>
-      <label>用户名 <input name="username" required autocomplete="username" placeholder="admin" /></label>
-      <label>密码 <input name="password" type="password" required autocomplete="current-password" /></label>
-      <button type="submit">登录</button>
-      <p id="login-error" class="login-error" hidden></p>
-    </form>
+  <div id="login-overlay" class="login-overlay auth-screen" hidden>
+    <div class="auth-shell">
+      <aside class="auth-brand">
+        <div class="auth-brand-top">
+          <img class="auth-logo" src="/static/logo-shield.png" alt="" />
+          <span class="auth-brand-name">风控数据中台</span>
+        </div>
+        <div class="auth-hero">
+          <p class="auth-eyebrow">CONTENT RISK · DATA PLATFORM</p>
+          <h1>内容风控<br />文本数据与标注平台</h1>
+          <p class="auth-brand-sub">面向 BERT / 大模型训练的数据治理，从入库、检索、清洗到标注质检，一个平台闭环。</p>
+        </div>
+        <ul class="auth-points">
+          <li><b>01</b><div><strong>两层数据表</strong><span>训练集 / 测试集，近期层与稳定层结构一致，训练时自动合并</span></div></li>
+          <li><b>02</b><div><strong>多模式检索</strong><span>BGE 向量 · 快速向量 · 同义词关键词 · SQL 正则</span></div></li>
+          <li><b>03</b><div><strong>标注与质检</strong><span>多轮置信度筛选，人工主导，Prompt 版本可回滚</span></div></li>
+        </ul>
+        <p class="auth-brand-foot">仅限内部使用 · 请妥善保管账号</p>
+      </aside>
+      <main class="auth-panel">
+        <form id="form-login" class="auth-form">
+          <div class="auth-form-head">
+            <h2>登录平台</h2>
+            <p class="auth-form-sub">使用内部账号登录以继续</p>
+          </div>
+          <label class="auth-field"><span>用户名</span><input name="username" required autocomplete="username" placeholder="请输入用户名" autofocus /></label>
+          <label class="auth-field"><span>密码</span>
+            <span class="auth-pwd"><input id="login-password" name="password" type="password" required autocomplete="current-password" placeholder="请输入密码" /><button type="button" id="btn-toggle-pwd" class="auth-eye" aria-label="显示或隐藏密码">显示</button></span>
+          </label>
+          <button type="submit" class="auth-submit">登 录</button>
+          <p id="login-error" class="login-error" hidden></p>
+          <p class="auth-form-foot">忘记密码请联系管理员</p>
+        </form>
+      </main>
+    </div>
   </div>
 
   <!-- 修改密码弹层 -->
@@ -118,21 +144,29 @@
         <!-- 一级：数据管理（含二级：数据集库 / 数据检索 / 数据清洗） -->
         <div class="sidenav-group" data-module="datasets">
           <div class="sidenav-group-head" title="数据管理 · 库 / 检索 / 清洗" role="button" tabindex="0" aria-expanded="false">
-            <span class="sidenav-ico" aria-hidden="true">▣</span>
+            <span class="sidenav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/></svg></span>
             <span class="sidenav-label sidenav-group-name">数据管理</span>
             <span class="sidenav-group-chevron" aria-hidden="true">▸</span>
           </div>
           <div class="sidenav-group-body">
-            <button type="button" class="sidenav-item" data-view="datasets" title="数据集库 · 增删改查">
-              <span class="sidenav-ico" aria-hidden="true">📂</span>
-              <span class="sidenav-label">数据集库</span>
+            <button type="button" class="sidenav-item" data-view="upload" title="数据上传 · 预览 / 质检 / 保存">
+              <span class="sidenav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V5"/><path d="M7 9l5-5 5 5"/><path d="M4 19h16"/></svg></span>
+              <span class="sidenav-label">数据上传</span>
+            </button>
+            <button type="button" class="sidenav-item" data-view="datasets" title="数据集管理 · 增删改查">
+              <span class="sidenav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg></span>
+              <span class="sidenav-label">数据集管理</span>
+            </button>
+            <button type="button" class="sidenav-item" data-view="tables" title="数据表库 · 训练集 / 测试集 两层表">
+              <span class="sidenav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16"/></svg></span>
+              <span class="sidenav-label">数据表库</span>
             </button>
             <button type="button" class="sidenav-item" data-view="dataset-search" title="数据检索 · 关键词 / 正则 / 向量">
-              <span class="sidenav-ico" aria-hidden="true">🔎</span>
+              <span class="sidenav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></span>
               <span class="sidenav-label">数据检索</span>
             </button>
             <button type="button" class="sidenav-item" data-view="data-clean" title="数据清洗 · 检索筛选 + 规则 + 本地大模型">
-              <span class="sidenav-ico" aria-hidden="true">🧹</span>
+              <span class="sidenav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16l-6 7v6l-4 2v-8L4 5z"/></svg></span>
               <span class="sidenav-label">数据清洗</span>
             </button>
           </div>
@@ -141,13 +175,13 @@
         <!-- 以下为任务类型：新建/进入对应工作台，创建的 Job 都进 Job 列表 -->
         <div class="sidenav-group" data-module="annotate">
           <div class="sidenav-group-head" title="数据标注" role="button" tabindex="0" aria-expanded="false">
-            <span class="sidenav-ico" aria-hidden="true">✎</span>
+            <span class="sidenav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></svg></span>
             <span class="sidenav-label sidenav-group-name">数据标注</span>
             <span class="sidenav-group-chevron" aria-hidden="true">▸</span>
           </div>
           <div class="sidenav-group-body">
             <button type="button" class="sidenav-item" data-view="create" data-job-type="annotation" title="数据标注 · 直接进入详情">
-              <span class="sidenav-ico" aria-hidden="true">✎</span>
+              <span class="sidenav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></svg></span>
               <span class="sidenav-label">数据标注</span>
             </button>
           </div>
@@ -155,17 +189,17 @@
 
         <div class="sidenav-group" data-module="prompt">
           <div class="sidenav-group-head" title="提示词调试" role="button" tabindex="0" aria-expanded="false">
-            <span class="sidenav-ico" aria-hidden="true">◈</span>
+            <span class="sidenav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h14a1 1 0 011 1v9a1 1 0 01-1 1h-8l-4 3v-3H5a1 1 0 01-1-1V6a1 1 0 011-1z"/></svg></span>
             <span class="sidenav-label sidenav-group-name">提示词调试</span>
             <span class="sidenav-group-chevron" aria-hidden="true">▸</span>
           </div>
           <div class="sidenav-group-body">
             <button type="button" class="sidenav-item" data-view="templates" title="提示词调试 · 任务列表">
-              <span class="sidenav-ico" aria-hidden="true">◈</span>
+              <span class="sidenav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h14a1 1 0 011 1v9a1 1 0 01-1 1h-8l-4 3v-3H5a1 1 0 01-1-1V6a1 1 0 011-1z"/></svg></span>
               <span class="sidenav-label">提示词调试</span>
             </button>
             <button type="button" class="sidenav-item" data-view="prompt-templates" title="提示词模板库">
-              <span class="sidenav-ico" aria-hidden="true">▤</span>
+              <span class="sidenav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4" width="14" height="16" rx="2"/><path d="M9 9h6M9 13h6"/></svg></span>
               <span class="sidenav-label">提示词模板</span>
             </button>
           </div>
@@ -173,41 +207,49 @@
 
         <div class="sidenav-group" data-module="search">
           <div class="sidenav-group-head" title="数据库检索" role="button" tabindex="0" aria-expanded="false">
-            <span class="sidenav-ico" aria-hidden="true">🔍</span>
+            <span class="sidenav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></span>
             <span class="sidenav-label sidenav-group-name">数据库检索</span>
             <span class="sidenav-group-chevron" aria-hidden="true">▸</span>
           </div>
           <div class="sidenav-group-body">
             <button type="button" class="sidenav-item" data-view="data-search" data-job-type="data_search" title="数据库检索 · 可建任务">
-              <span class="sidenav-ico" aria-hidden="true">🔍</span>
+              <span class="sidenav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg></span>
               <span class="sidenav-label">检索台</span>
             </button>
           </div>
         </div>
 
         <div class="sidenav-group" data-module="generate">
-          <div class="sidenav-group-head" title="数据生成" role="button" tabindex="0" aria-expanded="false">
-            <span class="sidenav-ico" aria-hidden="true">✦</span>
+          <div class="sidenav-group-head" title="数据生成 · 改写 / 生成 / 对抗" role="button" tabindex="0" aria-expanded="false">
+            <span class="sidenav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4l2 6 6 2-6 2-2 6-2-6-6-2 6-2 2-6z"/></svg></span>
             <span class="sidenav-label sidenav-group-name">数据生成</span>
             <span class="sidenav-group-chevron" aria-hidden="true">▸</span>
           </div>
           <div class="sidenav-group-body">
-            <button type="button" class="sidenav-item" data-view="data-generate" data-job-type="data_generate" title="数据生成 · 可建任务">
-              <span class="sidenav-ico" aria-hidden="true">✦</span>
-              <span class="sidenav-label">生成台</span>
+            <button type="button" class="sidenav-item" data-view="data-rewrite" title="数据改写 · 多文本 / 整库">
+              <span class="sidenav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 10-2.3 5.7"/><path d="M20 5v6h-6"/></svg></span>
+              <span class="sidenav-label">数据改写</span>
+            </button>
+            <button type="button" class="sidenav-item" data-view="data-generate" title="数据生成 · 按提示词生成新样本">
+              <span class="sidenav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4l2 6 6 2-6 2-2 6-2-6-6-2 6-2 2-6z"/></svg></span>
+              <span class="sidenav-label">数据生成</span>
+            </button>
+            <button type="button" class="sidenav-item" data-view="data-adversarial" title="对抗生成 · 保语义扰动">
+              <span class="sidenav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3L5 13h6l-1 8 8-10h-6l1-8z"/></svg></span>
+              <span class="sidenav-label">对抗生成</span>
             </button>
           </div>
         </div>
 
         <div class="sidenav-group" data-module="llm-mine">
           <div class="sidenav-group-head" title="大模型挖掘" role="button" tabindex="0" aria-expanded="false">
-            <span class="sidenav-ico" aria-hidden="true">⬡</span>
+            <span class="sidenav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><circle cx="12" cy="12" r="2.5"/></svg></span>
             <span class="sidenav-label sidenav-group-name">大模型挖掘</span>
             <span class="sidenav-group-chevron" aria-hidden="true">▸</span>
           </div>
           <div class="sidenav-group-body">
             <button type="button" class="sidenav-item" data-view="llm-mine" data-job-type="llm_mine" title="大模型挖掘 · 可建任务">
-              <span class="sidenav-ico" aria-hidden="true">⬡</span>
+              <span class="sidenav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><circle cx="12" cy="12" r="2.5"/></svg></span>
               <span class="sidenav-label">挖掘台</span>
             </button>
           </div>
@@ -248,7 +290,9 @@
           <button type="button" class="jobs-type-chip" data-type="prompt_debug">提示词调试</button>
           <button type="button" class="jobs-type-chip" data-type="data_clean">数据清洗</button>
           <button type="button" class="jobs-type-chip" data-type="data_search">数据库检索</button>
+          <button type="button" class="jobs-type-chip" data-type="data_rewrite">数据改写</button>
           <button type="button" class="jobs-type-chip" data-type="data_generate">数据生成</button>
+          <button type="button" class="jobs-type-chip" data-type="data_adversarial">对抗生成</button>
           <button type="button" class="jobs-type-chip" data-type="llm_mine">大模型挖掘</button>
         </div>
         <button id="btn-delete-jobs" class="jobs-type-chip jobs-delete-chip" type="button" disabled title="永久删除选中的 Job">
@@ -271,12 +315,11 @@
             />
             <button type="button" id="btn-ds-new">新建</button>
           </div>
-          <div class="ds-modality-filter" id="ds-modality-filter" title="按模态筛选">
-            <button type="button" class="ds-mod-chip active" data-mod="">全部</button>
-            <button type="button" class="ds-mod-chip" data-mod="text">文本</button>
-            <button type="button" class="ds-mod-chip" data-mod="image" disabled title="暂未实现">图像</button>
-            <button type="button" class="ds-mod-chip" data-mod="audio" disabled title="暂未实现">音频</button>
-            <button type="button" class="ds-mod-chip" data-mod="video" disabled title="暂未实现">视频</button>
+          <div class="ds-modality-filter" id="ds-zone-filter" title="按数据区筛选">
+            <button type="button" class="ds-mod-chip active" data-zone="">全部</button>
+            <button type="button" class="ds-mod-chip" data-zone="train">训练集</button>
+            <button type="button" class="ds-mod-chip" data-zone="test">测试集</button>
+            <button type="button" class="ds-mod-chip" data-zone="temp">临时区</button>
           </div>
           <div id="ds-list" class="ds-list"></div>
         </div>
@@ -285,34 +328,39 @@
           <div id="ds-detail" class="ds-detail" hidden>
             <div class="ds-detail-head">
               <div class="ds-detail-titles">
-                <input type="text" id="ds-name" class="ds-name-input" placeholder="数据集名称" maxlength="120" />
+                <input type="text" id="ds-name" class="ds-name-input" placeholder="数据集名称" maxlength="120" readonly />
                 <span id="ds-meta" class="hint">—</span>
               </div>
               <div class="ds-detail-actions">
-                <button type="button" id="btn-ds-save">保存</button>
+                <button type="button" id="btn-ds-promote" class="secondary" hidden>转入训练集</button>
+                <button type="button" id="btn-ds-promote-test" class="secondary" hidden>转入测试集</button>
                 <button type="button" id="btn-ds-download" class="secondary" disabled>下载文件</button>
                 <button type="button" id="btn-ds-delete" class="secondary danger-btn">删除</button>
               </div>
             </div>
 
+            <div class="ds-stats" id="ds-stats">
+              <div class="ds-stat"><span class="ds-stat-k">样本数</span><span class="ds-stat-v" id="ds-stat-rows">—</span></div>
+              <div class="ds-stat"><span class="ds-stat-k">数据区</span><span class="ds-stat-v" id="ds-stat-zone">—</span></div>
+              <div class="ds-stat"><span class="ds-stat-k">向量索引</span><span class="ds-stat-v" id="ds-stat-vec">—</span></div>
+              <div class="ds-stat"><span class="ds-stat-k">状态</span><span class="ds-stat-v" id="ds-stat-status">—</span></div>
+            </div>
+
             <div class="ds-detail-fields">
               <label class="ds-field ds-field-grow">
                 <span class="pd-section-label">说明</span>
-                <input type="text" id="ds-description" placeholder="可选说明" maxlength="500" />
+                <input type="text" id="ds-description" placeholder="暂无说明" maxlength="500" readonly />
               </label>
             </div>
 
             <div class="ds-file-block">
-              <div class="pd-section-label">训练文件包</div>
-              <div class="ds-file-row">
-                <span id="ds-file-label" class="hint">—</span>
-              </div>
-              <p class="hint" id="ds-train-paths" style="margin-top:8px">—</p>
+              <span id="ds-file-label" class="hint">—</span>
+              <span id="ds-train-paths" hidden></span>
             </div>
 
             <div class="ds-preview-block">
-              <div class="pd-section-label">预览</div>
-              <div class="ds-preview-wrap">
+              <div class="ds-preview-head"><div class="pd-section-label">数据预览 <span class="hint" id="ds-preview-info"></span></div><div class="ds-pv-pager"><button type="button" id="btn-ds-pv-prev" class="secondary">上一页</button><button type="button" id="btn-ds-pv-next" class="secondary">下一页</button></div></div>
+              <div class="ds-preview-wrap" id="ds-preview-wrap">
                 <table class="dc-preview-table" id="ds-preview-table">
                   <thead id="ds-preview-head"></thead>
                   <tbody id="ds-preview-body"></tbody>
@@ -325,6 +373,114 @@
     </section>
 
     <!-- 数据管理 · 数据检索（二级） -->
+    <!-- 数据上传：暂存区，不入库，24 小时后自动清理 -->
+    <section id="view-upload" class="view">
+      <div class="card tb-card up-hero">
+        <div class="up-hero-title">上传数据文件</div>
+        <p class="hint">支持 CSV / Excel。上传后先预览并确认字段映射，确认后自动质检，最后保存到磁盘。仅 text 必填，label / tag 可为空。</p>
+        <div id="up-drop" class="up-drop" tabindex="0" role="button" aria-label="点击选择文件">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V5"/><path d="M7 9l5-5 5 5"/><path d="M4 19h16"/></svg>
+          <div class="up-drop-main" id="up-drop-main">点击此处选择文件，或将文件拖到这里</div>
+          <div class="up-drop-sub">CSV · XLSX · XLS</div>
+        </div>
+        <input type="file" id="up-file" accept=".csv,.xlsx,.xlsm,.xls" hidden />
+        <div class="tb-upload-row">
+          <button type="button" id="btn-up-upload" disabled>上传</button>
+          <span class="hint" id="up-status">—</span>
+        </div>
+      </div>
+      <div id='up-preview-wrap' class='card tb-card' hidden>
+        <div class='tb-browse-head'>
+          <div class='pd-section-label' id='up-preview-title'>预览</div>
+                  </div>
+        <div id='up-map' class='tb-guide' hidden></div>
+        <div class='up-table-wrap'>
+          <table class='up-table'><thead id='up-preview-head'></thead><tbody id='up-preview-body'></tbody></table>
+        </div>
+      </div>
+      <div id='up-qc' class='card tb-card' hidden>
+        <div class='tb-browse-head'>
+          <div class='pd-section-label' id='up-qc-title'>质检结果 <span class='hint' id='up-qc-summary'></span></div>
+          <button type='button' class='secondary' id='btn-up-back'>返回预览</button>
+        </div>
+        <p class='hint'>点击警告项右侧的「修复」可自动处理该项；修复后会重新质检。</p>
+        <div id='up-qc-list' class='up-qc-list'></div>
+        <div class='tb-upload-row'>
+          <input type='text' id='up-save-name' maxlength='120' placeholder='数据集名称（默认取文件名）' style='min-width:240px' />
+          <select id='up-save-zone'><option value='train'>保存为训练集</option><option value='test'>保存为测试集</option></select>
+          <label class='ds-check' id='up-ignore-wrap' hidden><input type='checkbox' id='up-ignore' /> 已知晓风险，忽略并保存</label>
+          <button type='button' id='btn-up-save'>保存到磁盘</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 数据表库：train/test × recent/stable 固定列两层表 -->
+    <section id="view-tables" class="view">
+      <div class="card tb-card">
+        <div class="pd-section-label">数据表概览</div>
+        <p class="hint">固定列：index（自增主键）· requestid · text* · label* · cn_label · tag*（* 为必填；requestid / cn_label 缺省为 default）。训练时读取合并视图 train_all / test_all。</p>
+        <div id="tb-overview" class="tb-overview"></div>
+      </div>
+      <div class="card tb-card">
+        <div class="pd-section-label">从数据集入库</div>
+        <p class="hint">先在「数据上传」页上传并保存为数据集，再在此选择数据集（使用其原始文件，须含 text / label / tag 列）。入训练集时可按比例随机切一部分到同层测试表（近期只进 test_recent，稳定只进 test_stable）。</p>
+        <div class="tb-upload-row">
+          <select id="tb-staged" style="min-width:240px"></select>
+          <button type="button" class="secondary" id="btn-tb-staged-refresh">刷新</button>
+          <select id="tb-split"><option value="train">训练集</option><option value="test">测试集</option></select>
+          <select id="tb-tier"><option value="recent">近期层（可频繁修改）</option><option value="stable">稳定层</option></select>
+          <label class="hint">切分到测试集 %
+            <input type="number" id="tb-ratio" min="0" max="90" step="1" value="0" style="width:70px" />
+          </label>
+          <button type="button" id="btn-tb-upload">入库</button>
+          <span class="hint" id="tb-upload-status">—</span>
+        </div>
+        <div id="tb-guide" class="tb-guide" hidden></div>
+      </div>
+      <div class="card tb-card">
+        <div class="pd-section-label">检索</div>
+        <div class="tb-upload-row">
+          <select id="tbs-split"><option value="train">训练集</option><option value="test">测试集</option></select>
+          <span class="hint" id="tbs-modality">模态：—</span>
+          <select id="tbs-method"></select>
+        </div>
+        <div id="tbs-plain" class="tb-upload-row">
+          <input type="text" id="tbs-query" style="flex:1;min-width:260px" placeholder="检索内容；关键词用空格或逗号分隔（自动展开同义词）" />
+          <input type="number" id="tbs-topk" min="1" max="500" value="20" style="width:80px" title="Top-K" />
+          <button type="button" id="btn-tbs-run">开始检索</button>
+        </div>
+        <div id="tbs-sql" hidden>
+          <div class="tb-upload-row">
+            <select id="tbs-sql-table"></select>
+            <button type="button" id="btn-tbs-connect" class="secondary">连接</button>
+            <span class="hint" id="tbs-sql-status">未连接</span>
+          </div>
+          <div id="tbs-sql-box" hidden>
+            <textarea id="tbs-sql-text" rows="3" style="width:100%;margin-top:8px"></textarea>
+            <div class="tb-upload-row"><button type="button" id="btn-tbs-sql-run">执行 SQL（只读，支持 REGEXP）</button></div>
+          </div>
+        </div>
+        <span class="hint" id="tbs-status">—</span>
+        <div class="dc-preview-wrap">
+          <table class="dc-preview-table"><thead id="tbs-head"></thead><tbody id="tbs-body"></tbody></table>
+        </div>
+      </div>
+      <div class="card tb-card">
+        <div class="tb-browse-head">
+          <div class="pd-section-label" id="tb-browse-title">浏览（未选择表）</div>
+          <button type="button" class="secondary" id="btn-tb-promote" hidden>全部转入稳定层</button>
+        </div>
+        <div class="dc-preview-wrap">
+          <table class="dc-preview-table" id="tb-table"><thead id="tb-head"></thead><tbody id="tb-body"></tbody></table>
+        </div>
+        <div class="dss-pager">
+          <button type="button" class="secondary" id="btn-tb-prev">上一页</button>
+          <span class="dss-page-info" id="tb-page-info">—</span>
+          <button type="button" class="secondary" id="btn-tb-next">下一页</button>
+        </div>
+      </div>
+    </section>
+
     <section id="view-dataset-search" class="view">
       <div class="dss-layout">
         <div class="card dss-form-card">
@@ -461,6 +617,31 @@
             <option value="audio" disabled>音频（暂未实现）</option>
             <option value="video" disabled>视频（暂未实现）</option>
           </select>
+        </label>
+        <label>
+          数据区 <span class="req">*</span>
+          <select id="ds-create-zone" name="zone">
+            <option value="train" selected>训练集（持久保存，建向量索引）</option>
+            <option value="test">测试集（持久保存，建向量索引）</option>
+            <option value="temp">临时区（仅存文件，24 小时后自动清理）</option>
+          </select>
+        </label>
+        <label>
+          用途（可选）
+          <select id="ds-create-purpose" name="purpose">
+            <option value="" selected>（不指定）</option>
+            <option value="bert_cls">BERT 分类训练</option>
+            <option value="llm_sft">大模型 SFT</option>
+            <option value="eval">评测</option>
+            <option value="scratch">临时草稿</option>
+          </select>
+        </label>
+        <label>
+          标签列（可选，如 0/1 风控标签）
+          <input type="text" id="ds-create-label-column" name="label_column" maxlength="128" placeholder="例如 label" />
+        </label>
+        <label class="ds-check">
+          <input type="checkbox" id="ds-create-allow-dup" name="allow_duplicate" /> 允许导入内容重复的数据集
         </label>
         <label>
           说明（可选）
@@ -685,6 +866,18 @@
                   </label>
                 </div>
               </div>
+              <div id="jl-bar" class="side-upload-row">
+                <div class="side-upload-col">
+                  <label class="tm-input">数据模态
+                    <select id="jl-modality"><option value="text" selected>文本</option><option value="image" disabled>图像（暂未实现）</option><option value="audio" disabled>音频（暂未实现）</option><option value="video" disabled>视频（暂未实现）</option></select>
+                  </label>
+                </div>
+                <div class="side-upload-col">
+                  <label class="tm-input">要标注的标签（可多选，每个标签用各自的提示词）
+                    <select id="jl-labels" multiple size="6"></select>
+                  </label>
+                </div>
+              </div>
               <button id="btn-start-annotation" class="primary-lg side-action-btn" type="button">确认开始数据标注</button>
             </div>
 
@@ -827,6 +1020,20 @@
               <button type="button" id="btn-pd-import-template" class="secondary" title="从模板库导入提示词到编辑器">导入模板</button>
               <button type="button" id="btn-pd-save">保存版本</button>
             </div>
+          </div>
+          <div id="lp-bar" class="pd-prompt-card card">
+            <div class="pd-prompt-head">
+              <span class="pd-section-label">模态 / 标签</span>
+              <span id="lp-cur" class="hint">—</span>
+            </div>
+            <div class="tb-upload-row">
+              <select id="lp-modality"></select>
+              <select id="lp-label" style="min-width:320px"></select>
+              <button type="button" id="btn-lp-save">保存为标签版本</button>
+              <button type="button" class="secondary" id="btn-lp-activate" disabled>激活所选版本</button>
+            </div>
+            <p class="hint">先选模态（目前仅文本），再选标签，列出该标签的全部提示词版本；没有对应标签的提示词请选「其他」。不同标签的提示词互相独立，标注时各用各的激活版本。</p>
+            <div id="lp-versions" class="tb-upload-row"></div>
           </div>
           <div class="pd-prompt-card card">
             <div class="pd-prompt-head">
@@ -1093,17 +1300,185 @@
         </div>
       </div>
     </section>
-    <section id="view-data-generate" class="view">
-      <div class="page-head">
-        <h2 class="page-title">生成台</h2>
+    <!-- 数据生成 · 数据改写 -->
+    <section id="view-data-rewrite" class="view">
+      <div class="dss-layout">
+        <div class="card dss-form-card">
+          <div class="pd-section-label">改写范围</div>
+          <div class="dss-options" id="drw-scope-row">
+            <label class="dss-check">
+              <input type="radio" name="drw-scope" value="texts" checked />
+              多条文本
+            </label>
+            <label class="dss-check">
+              <input type="radio" name="drw-scope" value="dataset" />
+              整个数据集
+            </label>
+          </div>
+          <div class="dss-fields" style="margin-top:10px">
+            <label class="ds-field">
+              <span class="pd-section-label">改写方式</span>
+              <select id="drw-method">
+                <option value="llm_paraphrase">大模型改写（保持原意）</option>
+                <option value="synonym">同义替换（轻量）</option>
+                <option value="noise_space">插入空格/分隔噪声</option>
+                <option value="case_mix">大小写/全半角扰动</option>
+              </select>
+            </label>
+            <div class="ds-field" id="drw-texts-wrap">
+              <span class="pd-section-label">原文（每行一条）</span>
+              <textarea id="drw-texts" rows="8" placeholder="每行一条待改写文本…"></textarea>
+            </div>
+            <div class="ds-field" id="drw-ds-wrap" hidden>
+              <span class="pd-section-label">目标数据集</span>
+              <div class="dss-ds-picker-row">
+                <div class="dss-ds-selected" id="drw-ds-selected" title="点击选择数据集">
+                  <span class="dss-ds-selected-name is-empty" id="drw-ds-selected-name">未选择数据集</span>
+                </div>
+                <button type="button" id="btn-drw-pick-ds" class="secondary">选择数据集</button>
+              </div>
+              <label class="ds-field" style="margin-top:8px;min-width:120px">
+                <span class="pd-section-label">最多处理条数</span>
+                <input type="number" id="drw-limit" min="1" max="500" value="50" />
+              </label>
+            </div>
+          </div>
+          <div class="dss-actions">
+            <button type="button" id="btn-drw-run">开始改写</button>
+            <span class="hint" id="drw-status" hidden>—</span>
+          </div>
+        </div>
+        <div class="card dss-result-card">
+          <div class="dss-result-head-row">
+            <div class="pd-section-label">
+              <span>改写结果</span>
+              <span id="drw-result-count" class="hint"></span>
+            </div>
+          </div>
+          <div class="ds-preview-wrap dss-result-wrap">
+            <table class="dc-preview-table" id="drw-table">
+              <thead id="drw-head"></thead>
+              <tbody id="drw-body"><tr><td class="hint">改写结果将显示在这里</td></tr></tbody>
+            </table>
+          </div>
+        </div>
       </div>
-      <div class="module-placeholder card">
-        <div class="module-ph-icon" aria-hidden="true">✦</div>
-        <p class="hint">规则或大模型生成合成样本 / 难例。任务统一保存在 <strong>Job 列表</strong>。</p>
-        <p class="module-ph-status">功能建设中 · 可先建任务占位</p>
-        <div class="module-ph-actions">
-          <button type="button" class="btn-create-typed-job" data-job-type="data_generate">新建生成任务</button>
-          <button type="button" class="secondary" data-goto="jobs">打开 Job 列表</button>
+    </section>
+
+    <!-- 数据生成 · 按提示词生成 -->
+    <section id="view-data-generate" class="view">
+      <div class="dss-layout">
+        <div class="card dss-form-card">
+          <div class="dss-fields">
+            <label class="ds-field">
+              <span class="pd-section-label">生成方式</span>
+              <select id="dgn-method">
+                <option value="llm_prompt">大模型按提示词生成</option>
+                <option value="llm_fewshot">大模型 + 示例仿写</option>
+              </select>
+            </label>
+            <div class="ds-field dss-field-query">
+              <span class="pd-section-label">生成提示词</span>
+              <textarea
+                id="dgn-prompt"
+                rows="5"
+                placeholder="例：生成 5 条「学习 Python 入门」相关的正常用户发言，口语化、无广告"
+              ></textarea>
+            </div>
+            <label class="ds-field" style="min-width:100px">
+              <span class="pd-section-label">生成条数</span>
+              <input type="number" id="dgn-count" min="1" max="50" value="5" />
+            </label>
+            <div class="ds-field" id="dgn-examples-wrap" hidden>
+              <span class="pd-section-label">参考示例（每行一条，few-shot）</span>
+              <textarea id="dgn-examples" rows="4" placeholder="可选：提供风格相近的示例文本…"></textarea>
+            </div>
+          </div>
+          <div class="dss-actions">
+            <button type="button" id="btn-dgn-run">开始生成</button>
+            <span class="hint" id="dgn-status" hidden>—</span>
+          </div>
+        </div>
+        <div class="card dss-result-card">
+          <div class="dss-result-head-row">
+            <div class="pd-section-label">
+              <span>生成结果</span>
+              <span id="dgn-result-count" class="hint"></span>
+            </div>
+          </div>
+          <div class="ds-preview-wrap dss-result-wrap">
+            <table class="dc-preview-table" id="dgn-table">
+              <thead id="dgn-head"></thead>
+              <tbody id="dgn-body"><tr><td class="hint">生成结果将显示在这里</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 数据生成 · 对抗生成 -->
+    <section id="view-data-adversarial" class="view">
+      <div class="dss-layout">
+        <div class="card dss-form-card">
+          <div class="pd-section-label">输入范围</div>
+          <div class="dss-options" id="adv-scope-row">
+            <label class="dss-check">
+              <input type="radio" name="adv-scope" value="texts" checked />
+              多条文本
+            </label>
+            <label class="dss-check">
+              <input type="radio" name="adv-scope" value="dataset" />
+              整个数据集
+            </label>
+          </div>
+          <div class="dss-fields" style="margin-top:10px">
+            <label class="ds-field">
+              <span class="pd-section-label">对抗方式</span>
+              <select id="adv-method">
+                <option value="space_insert">空格/符号插入（保语义）</option>
+                <option value="homoglyph">形近字/同音扰动</option>
+                <option value="llm_adversarial">大模型对抗改写（保语义）</option>
+              </select>
+            </label>
+            <p class="hint" style="margin:0">
+              在保持原句语义与意图的前提下加扰动，用于压测模型与规则鲁棒性。
+            </p>
+            <div class="ds-field" id="adv-texts-wrap">
+              <span class="pd-section-label">原文（每行一条）</span>
+              <textarea id="adv-texts" rows="8" placeholder="每行一条待生成对抗样本的文本…"></textarea>
+            </div>
+            <div class="ds-field" id="adv-ds-wrap" hidden>
+              <span class="pd-section-label">目标数据集</span>
+              <div class="dss-ds-picker-row">
+                <div class="dss-ds-selected" id="adv-ds-selected" title="点击选择数据集">
+                  <span class="dss-ds-selected-name is-empty" id="adv-ds-selected-name">未选择数据集</span>
+                </div>
+                <button type="button" id="btn-adv-pick-ds" class="secondary">选择数据集</button>
+              </div>
+              <label class="ds-field" style="margin-top:8px;min-width:120px">
+                <span class="pd-section-label">最多处理条数</span>
+                <input type="number" id="adv-limit" min="1" max="500" value="50" />
+              </label>
+            </div>
+          </div>
+          <div class="dss-actions">
+            <button type="button" id="btn-adv-run">生成对抗样本</button>
+            <span class="hint" id="adv-status" hidden>—</span>
+          </div>
+        </div>
+        <div class="card dss-result-card">
+          <div class="dss-result-head-row">
+            <div class="pd-section-label">
+              <span>对抗结果</span>
+              <span id="adv-result-count" class="hint"></span>
+            </div>
+          </div>
+          <div class="ds-preview-wrap dss-result-wrap">
+            <table class="dc-preview-table" id="adv-table">
+              <thead id="adv-head"></thead>
+              <tbody id="adv-body"><tr><td class="hint">对抗样本将显示在这里</td></tr></tbody>
+            </table>
+          </div>
         </div>
       </div>
     </section>
@@ -1157,6 +1532,8 @@
 
   <div id="toast"></div>
   <!-- v 参数强制刷新，避免浏览器缓存旧逻辑（如新建仍弹名称框） -->
-  <script src="/static/app.js?v=20260728e"></script>
+  <script src="/static/app.js?v=20260729o"></script>
+  <script src="/static/label_prompts.js?v=1"></script>
+  <script src="/static/job_labels.js?v=1"></script>
 </body>
 </html>

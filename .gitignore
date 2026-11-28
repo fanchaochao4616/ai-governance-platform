@@ -40,3 +40,7 @@ data/
 *.db
 *.sqlite
 *.sqlite3
+
+# Local backups and scratch
+.env.bak
+.tmp-layout/

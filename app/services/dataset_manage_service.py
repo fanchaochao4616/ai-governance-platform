@@ -11,6 +11,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +24,54 @@ from app.models import ManagedDataset, ManagedDatasetRow
 from app.services import dataset_store as store
 from app.services import dataset_vector as dvec
 from app.services.io_tabular import ID_ALIASES, TEXT_ALIASES, read_tabular
-from config import DATASET_DIR, ensure_data_dirs
+from config import (
+    DATASET_DIR,
+    DATASET_PURPOSES,
+    DATASET_ZONES,
+    TEMP_TTL_HOURS,
+    ensure_data_dirs,
+)
+
+_HEADER_CACHE: dict[tuple[str, float], list[str]] = {}
+_REQUIRED_IMPORT = ("text", "label", "tag")
+
+
+def import_missing_columns(ds: ManagedDataset) -> list[str] | None:
+    """检查数据集原始归档文件是否含入固定列表所需的必填列。
+
+    只读表头，按（路径, 修改时间）缓存。没有原始文件时返回 None。
+    """
+    if not ds.raw_archive_path:
+        return None
+    p = _root_of(ds) / ds.raw_archive_path
+    if not p.exists():
+        return None
+    key = (str(p), p.stat().st_mtime)
+    cols = _HEADER_CACHE.get(key)
+    if cols is None:
+        try:
+            if p.suffix.lower() == ".csv":
+                head = None
+                for enc in ("utf-8-sig", "utf-8", "gbk"):
+                    try:
+                        head = pd.read_csv(p, nrows=0, encoding=enc)
+                        break
+                    except UnicodeDecodeError:
+                        continue
+                if head is None:
+                    head = pd.read_csv(p, nrows=0)
+            else:
+                head = pd.read_excel(p, nrows=0)
+            cols = [str(c).strip().lower() for c in head.columns]
+        except Exception:  # noqa: BLE001
+            return None
+        _HEADER_CACHE[key] = cols
+    have = set(cols)
+    text_ok = bool(have & ({"text"} | {a.lower() for a in TEXT_ALIASES}))
+    missing = [] if text_ok else ["text"]
+    missing += []
+    return missing
+
 
 SUPPORTED_MODALITIES = (
     {
@@ -249,7 +299,17 @@ def to_out(
         "created_at": ds.created_at.isoformat() if ds.created_at else None,
         "updated_at": ds.updated_at.isoformat() if ds.updated_at else None,
         "has_file": has_data,
+        "zone": ds.zone or "train",
+        "purpose": ds.purpose,
+        "source": ds.source or "upload",
+        "parent_dataset_id": ds.parent_dataset_id,
+        "label_column": ds.label_column,
+        "content_hash": ds.content_hash,
+        "expires_at": ds.expires_at.isoformat() if ds.expires_at else None,
     }
+    _miss = import_missing_columns(ds)
+    out["import_missing"] = _miss
+    out["import_ready"] = _miss is not None and not _miss
     if include_preview and has_data:
         try:
             out["preview"] = store.preview_records(root, 20)
@@ -262,9 +322,18 @@ def to_out(
 
 
 def list_datasets(
-    db: Session, *, q: str | None = None, modality: str | None = None
+    db: Session,
+    *,
+    q: str | None = None,
+    modality: str | None = None,
+    zone: str | None = None,
 ) -> list[ManagedDataset]:
     query = db.query(ManagedDataset)
+    if zone and zone.strip():
+        z = zone.strip().lower()
+        if z not in DATASET_ZONES:
+            raise ValueError(f"zone 仅支持 {' / '.join(DATASET_ZONES)}")
+        query = query.filter(ManagedDataset.zone == z)
     if modality:
         query = query.filter(ManagedDataset.modality == modality.strip().lower())
     if q and q.strip():
@@ -315,9 +384,23 @@ def create_dataset(
     id_column: str | None = None,
     text_column: str | None = None,
     build_vectors: bool = True,
+    zone: str = "train",
+    purpose: str | None = None,
+    source: str = "upload",
+    label_column: str | None = None,
+    parent_dataset_id: int | None = None,
+    allow_duplicate: bool = False,
 ) -> ManagedDataset:
-    """解析上传 → 写训练文件包（JSONL/CSV）→ 建向量索引。"""
+    """解析上传 → 写训练文件包 → 建向量索引（temp 区不建索引、带过期时间）。"""
     ensure_data_dirs()
+    zone_n = (zone or "train").strip().lower()
+    if zone_n not in DATASET_ZONES:
+        raise ValueError(f"zone 仅支持 {' / '.join(DATASET_ZONES)}")
+    purpose_n = (purpose or "").strip().lower() or None
+    if purpose_n and purpose_n not in DATASET_PURPOSES:
+        raise ValueError(f"purpose 仅支持 {' / '.join(DATASET_PURPOSES)}")
+    if zone_n == "temp":
+        build_vectors = False
     mod = (modality or "text").strip().lower()
     allowed = {m["id"]: m for m in SUPPORTED_MODALITIES}
     if mod not in allowed:
@@ -358,6 +441,27 @@ def create_dataset(
     )
     orig_name = original_filename or path.name
 
+    content_hash = records_content_hash(records)
+    if not allow_duplicate:
+        dup = (
+            db.query(ManagedDataset)
+            .filter(
+                ManagedDataset.content_hash == content_hash,
+                ManagedDataset.zone == zone_n,
+            )
+            .first()
+        )
+        if dup is not None:
+            raise ValueError(
+                f"同一数据区已存在内容相同的数据集 #{dup.id}「{dup.name}」，"
+                "如需重复导入请勾选允许重复"
+            )
+    expires_at = None
+    if zone_n == "temp":
+        expires_at = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(
+            hours=TEMP_TTL_HOURS
+        )
+
     ds = ManagedDataset(
         name=name,
         description=(description or "").strip() or None,
@@ -368,6 +472,13 @@ def create_dataset(
         storage_backend=STORAGE_FILES,
         source_id_column=id_col,
         source_text_column=text_col,
+        zone=zone_n,
+        purpose=purpose_n,
+        source=(source or "upload").strip().lower(),
+        parent_dataset_id=parent_dataset_id,
+        label_column=(label_column or "").strip() or None,
+        content_hash=content_hash,
+        expires_at=expires_at,
     )
     db.add(ds)
     db.flush()
@@ -383,6 +494,8 @@ def create_dataset(
             "dataset_id": dataset_id,
             "name": name,
             "modality": mod,
+            "zone": zone_n,
+            "purpose": purpose_n,
             "format": "jsonl+csv",
             "train_hint": "Use data.jsonl for training (one sample per line).",
             "schema": {
@@ -520,6 +633,72 @@ def delete_dataset(db: Session, ds: ManagedDataset) -> None:
                 pass
     db.delete(ds)
     db.commit()
+
+
+def records_content_hash(records: list[dict[str, Any]]) -> str:
+    """按 (id, text) 序列计算整体哈希，用于同区上传去重。"""
+    h = hashlib.sha256()
+    for r in records:
+        h.update(
+            json.dumps([r.get("id"), r.get("text")], ensure_ascii=False).encode("utf-8")
+        )
+    return h.hexdigest()
+
+
+def cleanup_expired_temp(db: Session) -> int:
+    """删除已过期的临时区数据集（文件包 + 元数据），返回清理数量。"""
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    items = (
+        db.query(ManagedDataset)
+        .filter(ManagedDataset.zone == "temp", ManagedDataset.expires_at != None)  # noqa: E711
+        .filter(ManagedDataset.expires_at < now)
+        .all()
+    )
+    n = 0
+    for ds in items:
+        try:
+            delete_dataset(db, ds)
+            n += 1
+        except Exception:  # noqa: BLE001
+            db.rollback()
+    return n
+
+
+def promote_dataset(
+    db: Session,
+    ds: ManagedDataset,
+    *,
+    zone: str,
+    purpose: str | None = None,
+    build_vectors: bool = True,
+) -> ManagedDataset:
+    """把临时区数据集转正到训练集 / 测试集：清除过期时间，可选补建向量索引。"""
+    zone_n = (zone or "").strip().lower()
+    if zone_n not in ("train", "test"):
+        raise ValueError("只能转入 train 或 test")
+    if (ds.zone or "train") != "temp":
+        raise ValueError("仅临时区数据集可转正")
+    purpose_n = (purpose or "").strip().lower() or None
+    if purpose_n and purpose_n not in DATASET_PURPOSES:
+        raise ValueError(f"purpose 仅支持 {' / '.join(DATASET_PURPOSES)}")
+    ds.zone = zone_n
+    ds.expires_at = None
+    if purpose_n:
+        ds.purpose = purpose_n
+    root = _root_of(ds)
+    if root.exists():
+        man = store.read_manifest(root) or {}
+        man["zone"] = zone_n
+        man["purpose"] = ds.purpose
+        store.write_manifest(root, man)
+    db.commit()
+    db.refresh(ds)
+    if build_vectors:
+        try:
+            rebuild_vectors(db, ds)
+        except Exception:  # noqa: BLE001
+            pass
+    return ds
 
 
 def export_dataset_csv_bytes(db: Session, ds: ManagedDataset) -> bytes:
